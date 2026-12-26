@@ -60,9 +60,71 @@
     </div>
   </div>
 
-  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
-  <script src="https://unpkg.com/react-dom@18/umd/react.production.min.js" crossorigin></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- Replace your 3 unpkg script tags with this fallback-aware loader -->
+  <script>
+    window.__pwShowErr = function (msg) {
+      var el = document.getElementById('root');
+      if (!el) return;
+      el.innerHTML =
+        '<div style="padding:20px;font-family:Inter,system-ui,sans-serif;color:#1f2421;max-width:520px;">' +
+        '<div style="font-weight:600;margin-bottom:6px;">Paywise failed to load</div>' +
+        '<pre style="white-space:pre-wrap;font-size:12px;color:#5c6660;background:#fff;border:1px solid #e4e8e5;padding:12px;border-radius:12px;">' +
+        String(msg) +
+        '</pre></div>';
+    };
+    window.addEventListener('error', function (e) {
+      var root = document.getElementById('root');
+      if (root && root.textContent.indexOf('Loading Paywise') !== -1) {
+        window.__pwShowErr(e.message || (e.filename ? 'Failed: ' + e.filename : 'Startup error'));
+      }
+    });
+    function loadScriptWithFallback(urls, label, done) {
+      var i = 0;
+      function next() {
+        if (i >= urls.length) {
+          window.__pwShowErr('Could not load ' + label + ' from CDN:\n' + urls.join('\n'));
+          return;
+        }
+        var s = document.createElement('script');
+        s.src = urls[i++];
+        s.crossOrigin = 'anonymous';
+        s.onload = done;
+        s.onerror = next;
+        document.head.appendChild(s);
+      }
+      next();
+    }
+    loadScriptWithFallback(
+      [
+        'https://unpkg.com/react@18/umd/react.production.min.js',
+        'https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js'
+      ],
+      'React 18',
+      function () {
+        loadScriptWithFallback(
+          [
+            'https://unpkg.com/react-dom@18/umd/react-dom.production.min.js',
+            'https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js'
+          ],
+          'ReactDOM 18',
+          function () {
+            loadScriptWithFallback(
+              [
+                'https://unpkg.com/@babel/standalone@7.26.4/babel.min.js',
+                'https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.4/babel.min.js'
+              ],
+              'Babel Standalone',
+              function () {
+                if (window.Babel && typeof window.Babel.transformScriptTags === 'function') {
+                  window.Babel.transformScriptTags();
+                }
+              }
+            );
+          }
+        );
+      }
+    );
+  </script>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useRef, Component } = React;
