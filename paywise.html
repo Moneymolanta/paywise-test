@@ -1293,6 +1293,18 @@
                     </div>
                   </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className={`h-full ${overspent ? 'bg-red-500' : 'bg-[#5d7a69]'}`} style={{ width: `${pct}%` }} /></div>
+                  <div className="flex justify-between text-[11px] text-[#5c6660]">
+                    <span>Spent {fmtUSD(spent, 0)} of {fmtUSD(effectiveLimit, 0)}</span>
+                    <span className={overspent ? 'text-red-600 font-medium' : 'text-[#5d7a69] font-medium'}>{overspent ? `Over ${fmtUSD(Math.abs(remaining), 0)}` : `${fmtUSD(remaining, 0)} left`}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
     function TransactionsView({ transactions, recurring, categories, categoryMap, onAddTx, onEditTx, onDeleteTx, onClearAllTx, onAddRecurring, onPostRecurring }) {
       const [search, setSearch] = useState('');
       const [typeFilter, setTypeFilter] = useState('all');
@@ -1691,7 +1703,22 @@
               <button type="button" onClick={onExportJSON} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Backup JSON</button>
               <label className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium cursor-pointer">
                 Restore JSON
-                <input type="file" accept="application/json" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => { try { onImportJSON(JSON.parse(String(reader.result))); } catch { onImportJSON(null); } }; reader.readAsText(file); }} />
+                <input
+                  type="file"
+                  accept="application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const input = e.target;
+                    const file = input.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      try { onImportJSON(JSON.parse(String(reader.result))); } catch { onImportJSON(null); }
+                      input.value = '';
+                    };
+                    reader.readAsText(file);
+                  }}
+                />
               </label>
               <button type="button" onClick={runTaxTests} className="px-4 py-2 rounded-xl border border-[#5d7a69] text-[#5d7a69] text-xs font-medium">Run 2026 Tax Tests</button>
               <button type="button" onClick={onOpenSupabaseModal} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Supabase Notes</button>
