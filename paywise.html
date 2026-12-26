@@ -61,13 +61,13 @@
   </div>
 
   <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
-  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react.production.min.js" crossorigin></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useRef, Component } = React;
 
-    const CHART_COLORS = ['#5d7a69', '#6d8299', '#9c7a6b', '#7f8f7a', '#8c7d65', '#5a6f73', '#a3897b'];
+    const CHART_COLORS = ['#5d7a69', '#6d8299', '#9c7a6b', '#7f8f7a', '#8c7d65', '#5a6f73', '#a3897b', '#879b8e', '#b0937a', '#647887'];
     const PROFILE_BUNDLE_VERSION = 1;
     const MAX_PROFILE_UPLOAD_BYTES = 5 * 1024 * 1024;
     const WEEKS_PER_MONTH = 4.333;
@@ -126,7 +126,7 @@
     }
 
     /* =========================================================================
-       1. Money, Dates, Safe CSV/JSON Export, Profile Bundle & Helpers
+       1. Money, Dates, Goal Pace, Monthly Reset, Profile Bundle
        ========================================================================= */
     function roundCents(val) {
       const n = Number(val);
@@ -194,6 +194,60 @@
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function computeMonthsBetween(startIso, targetIso) {
+      if (!targetIso || !/^\d{4}-\d{2}-\d{2}$/.test(targetIso)) return null;
+      const start = startIso && /^\d{4}-\d{2}-\d{2}$/.test(startIso)
+        ? new Date(`${startIso}T00:00:00`)
+        : new Date();
+      const target = new Date(`${targetIso}T00:00:00`);
+      if (Number.isNaN(start.getTime()) || Number.isNaN(target.getTime())) return null;
+      const rawMonths = (target.getFullYear() - start.getFullYear()) * 12 + (target.getMonth() - start.getMonth());
+      const dayAdjust = target.getDate() > start.getDate() ? 0.5 : 0;
+      return Math.max(1, Math.ceil(rawMonths + dayAdjust));
+    }
+
+    function computeSuggestedMonthlyContribution(currentAmount, targetAmount, startDate, targetDate) {
+      const remaining = Math.max(0, roundCents(Number(targetAmount || 0) - Number(currentAmount || 0)));
+      if (remaining === 0) return { suggestedMonthly: 0, months: 0 };
+      const months = computeMonthsBetween(startDate, targetDate);
+      if (!months) return { suggestedMonthly: null, months: null };
+      return { suggestedMonthly: roundCents(remaining / months), months };
+    }
+
+    function applyMonthlyBudgetResetIfNeeded(loadedState, currentMonth) {
+      const prefs = loadedState.prefs || {};
+      const lastMonth = typeof prefs.lastBudgetResetMonth === 'string' && /^\d{4}-\d{2}$/.test(prefs.lastBudgetResetMonth)
+        ? prefs.lastBudgetResetMonth
+        : currentMonth;
+      if (lastMonth >= currentMonth) {
+        return {
+          state: { ...loadedState, prefs: { ...prefs, lastBudgetResetMonth: lastMonth } },
+          didReset: false,
+        };
+      }
+      const carryEnabled = prefs.carryOverUnused !== false;
+      const prevTx = (loadedState.transactions || []).filter((t) => t.type === 'expense' && (t.date || '').startsWith(lastMonth));
+      const spentByCat = {};
+      for (const t of prevTx) {
+        if (!t.categoryId) continue;
+        spentByCat[t.categoryId] = roundCents((spentByCat[t.categoryId] || 0) + Number(t.amount || 0));
+      }
+      const nextCategories = (loadedState.categories || []).map((c) => {
+        if (!carryEnabled) return { ...c, carryoverAmount: 0 };
+        const effective = roundCents(parseMoneyInput(c.monthlyLimit) + parseMoneyInput(c.carryoverAmount));
+        const unused = Math.max(0, roundCents(effective - (spentByCat[c.id] || 0)));
+        return { ...c, carryoverAmount: unused };
+      });
+      return {
+        state: {
+          ...loadedState,
+          categories: nextCategories,
+          prefs: { ...prefs, lastBudgetResetMonth: currentMonth },
+        },
+        didReset: true,
+      };
     }
 
     function DraftMoneyInput({ value, onCommit, className = '', ariaLabel, placeholder }) {
@@ -264,6 +318,7 @@
     }
 
     function buildProfileBundle(accountId, appState) {
+      const today = new Date().toISOString().slice(0, 10);
       return {
         app: 'paywise',
         schemaVersion: PROFILE_BUNDLE_VERSION,
@@ -283,7 +338,11 @@
           payAnchorDate:
             typeof appState.prefs?.payAnchorDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(appState.prefs.payAnchorDate)
               ? appState.prefs.payAnchorDate
-              : new Date().toISOString().slice(0, 10),
+              : today,
+          lastBudgetResetMonth:
+            typeof appState.prefs?.lastBudgetResetMonth === 'string' && /^\d{4}-\d{2}$/.test(appState.prefs.lastBudgetResetMonth)
+              ? appState.prefs.lastBudgetResetMonth
+              : today.slice(0, 7),
         },
         income: {
           label: String(appState.income?.label || 'Hourly Role').slice(0, 120),
@@ -364,6 +423,7 @@
           name: String(g.name || 'Savings Goal').slice(0, 120),
           targetAmount: Math.max(1, clampMoney(g.targetAmount, 100)),
           currentAmount: clampMoney(g.currentAmount),
+          startDate: typeof g.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(g.startDate) ? g.startDate : today,
           targetDate: typeof g.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(g.targetDate) ? g.targetDate : null,
           contributionFrequency: ['weekly', 'biweekly', 'monthly'].includes(g.contributionFrequency) ? g.contributionFrequency : 'monthly',
           contributionAmount: clampMoney(g.contributionAmount),
@@ -431,6 +491,7 @@
           prefs: {
             carryOverUnused: prefsObj.carryOverUnused !== false,
             payAnchorDate: typeof prefsObj.payAnchorDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prefsObj.payAnchorDate) ? prefsObj.payAnchorDate : today,
+            lastBudgetResetMonth: typeof prefsObj.lastBudgetResetMonth === 'string' && /^\d{4}-\d{2}$/.test(prefsObj.lastBudgetResetMonth) ? prefsObj.lastBudgetResetMonth : today.slice(0, 7),
           },
           income: {
             label: String(raw.income.label || 'Hourly Role').slice(0, 120),
@@ -455,6 +516,7 @@
     }
 
     function mergeBundleIntoState(currentState, bundle) {
+      const today = new Date().toISOString().slice(0, 10);
       const catByName = new Map(currentState.categories.map((c) => [c.name.toLowerCase(), c]));
       const mergedCategories = [...currentState.categories];
       for (const c of bundle.categories) {
@@ -472,7 +534,7 @@
       const existingGoalNames = new Set(currentState.savingsGoals.map((g) => g.name.toLowerCase()));
       const addedGoals = bundle.savingsGoals
         .filter((g) => !existingGoalNames.has(g.name.toLowerCase()))
-        .map((g) => ({ ...g, id: uid('goal') }));
+        .map((g) => ({ ...g, startDate: g.startDate || today, id: uid('goal') }));
       const existingDebtNames = new Set(currentState.debts.map((d) => d.name.toLowerCase()));
       const addedDebts = bundle.debts
         .filter((d) => !existingDebtNames.has(d.name.toLowerCase()))
@@ -711,7 +773,7 @@
       if (accountId === 'demo_blank') {
         return {
           profile: { fullName: 'New User', state: 'TX', city: 'Plano', filingStatus: 'single', dependents: 0 },
-          prefs: { carryOverUnused: true, payAnchorDate: today },
+          prefs: { carryOverUnused: true, payAnchorDate: today, lastBudgetResetMonth: monthPrefix },
           income: {
             label: 'Hourly Role', hourlyRate: 24, regularHoursPerWeek: 40, overtimeHoursPerWeek: 0,
             overtimeMultiplier: 1.5, payFrequency: 'biweekly', preTaxDeductionsMonthly: 0,
@@ -745,7 +807,7 @@
           filingStatus: isCA ? 'head_of_household' : 'single',
           dependents: isCA ? 1 : 0,
         },
-        prefs: { carryOverUnused: true, payAnchorDate: today },
+        prefs: { carryOverUnused: true, payAnchorDate: today, lastBudgetResetMonth: monthPrefix },
         income: {
           label: isCA ? 'Clinic Coordinator' : 'Logistics Lead',
           hourlyRate: isCA ? 34 : 29, regularHoursPerWeek: 40, overtimeHoursPerWeek: isCA ? 2 : 4,
@@ -770,8 +832,8 @@
           { id: 'rec_2', description: 'Phone & Internet', amount: 115, type: 'expense', categoryId: byName('Utilities'), frequency: 'monthly', nextDate: `${monthPrefix}-29`, active: true },
         ],
         savingsGoals: [
-          { id: 'goal_1', name: 'Emergency Reserve', targetAmount: 10000, currentAmount: 4200, targetDate: '2027-12-01', contributionFrequency: 'monthly', contributionAmount: 350, contributions: [{ id: 'c_1', amount: 350, date: `${monthPrefix}-05` }] },
-          { id: 'goal_2', name: 'Car Maintenance Fund', targetAmount: 2400, currentAmount: 950, targetDate: '2027-08-01', contributionFrequency: 'monthly', contributionAmount: 120, contributions: [] },
+          { id: 'goal_1', name: 'Emergency Reserve', targetAmount: 10000, currentAmount: 4200, startDate: today, targetDate: '2027-12-01', contributionFrequency: 'monthly', contributionAmount: 350, contributions: [{ id: 'c_1', amount: 350, date: `${monthPrefix}-05` }] },
+          { id: 'goal_2', name: 'Car Maintenance Fund', targetAmount: 2400, currentAmount: 950, startDate: today, targetDate: '2027-08-01', contributionFrequency: 'monthly', contributionAmount: 120, contributions: [] },
         ],
         debts: [
           { id: 'debt_1', name: 'Rewards Credit Card', type: 'credit_card', balance: 2350, apr: 22.9, minPayment: 85, dueDay: 18 },
@@ -832,7 +894,7 @@
     }
 
     /* =========================================================================
-       4. Lightweight Canvas Charts
+       4. Lightweight Canvas Charts (Bar, Grouped, Pie)
        ========================================================================= */
     function BarChartCanvas({ data, valueKey = 'value', labelKey = 'label', color = '#5d7a69', height = 210 }) {
       const canvasRef = useRef(null);
@@ -883,6 +945,63 @@
         });
       }, [data, valueKey, labelKey, color, height]);
       return <canvas ref={canvasRef} className="w-full block" />;
+    }
+
+    function PieChartCanvas({ slices, size = 210 }) {
+      const canvasRef = useRef(null);
+      useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = size * dpr;
+        canvas.height = size * dpr;
+        canvas.style.width = `${size}px`;
+        canvas.style.height = `${size}px`;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, size, size);
+
+        const total = (slices || []).reduce((s, x) => s + Math.max(0, Number(x.value) || 0), 0);
+        const cx = size / 2;
+        const cy = size / 2;
+        const r = size / 2 - 8;
+
+        if (total <= 0) {
+          ctx.fillStyle = '#eef3f0';
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#5c6660';
+          ctx.font = '11px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('No budget set', cx, cy + 4);
+          return;
+        }
+
+        let startAngle = -Math.PI / 2;
+        for (const s of slices) {
+          const val = Math.max(0, Number(s.value) || 0);
+          if (val <= 0) continue;
+          const angle = (val / total) * Math.PI * 2;
+          ctx.fillStyle = s.color;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.arc(cx, cy, r, startAngle, startAngle + angle);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          startAngle += angle;
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+      }, [slices, size]);
+
+      return <canvas ref={canvasRef} className="shrink-0 mx-auto" />;
     }
 
     function GroupedComparisonCanvas({ avalanche, snowball, height = 210 }) {
@@ -944,20 +1063,29 @@
       { id: 'settings', label: 'Settings', short: 'Settings' },
     ];
 
+    function loadAccountState(accountId) {
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      let parsed;
+      try {
+        const saved = safeStorage.getItem(`paywise_state_${accountId}`);
+        parsed = saved ? JSON.parse(saved) : buildSeedState(accountId);
+      } catch {
+        parsed = buildSeedState(accountId);
+      }
+      const { state: resetState, didReset } = applyMonthlyBudgetResetIfNeeded(parsed, currentMonth);
+      if (didReset) {
+        try { safeStorage.setItem(`paywise_state_${accountId}`, JSON.stringify(resetState)); } catch {}
+      }
+      return { state: resetState, didReset, currentMonth };
+    }
+
     function App() {
       const [customAccounts, setCustomAccounts] = useState(() => {
         try { return JSON.parse(safeStorage.getItem('paywise_custom_accounts') || '[]'); } catch { return []; }
       });
       const allAccounts = useMemo(() => [...DEMO_ACCOUNTS, ...customAccounts], [customAccounts]);
       const [activeAccount, setActiveAccount] = useState(() => safeStorage.getItem('paywise_active_account') || 'demo_alex_tx');
-      const [state, setState] = useState(() => {
-        try {
-          const saved = safeStorage.getItem(`paywise_state_${activeAccount}`);
-          return saved ? JSON.parse(saved) : buildSeedState(activeAccount);
-        } catch {
-          return buildSeedState(activeAccount);
-        }
-      });
+      const [state, setState] = useState(() => loadAccountState(safeStorage.getItem('paywise_active_account') || 'demo_alex_tx').state);
 
       const [activeTab, setActiveTab] = useState('overview');
       const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -968,25 +1096,24 @@
       const [newAccEmail, setNewAccEmail] = useState('');
       const [showSupabaseModal, setShowSupabaseModal] = useState(false);
 
+      const notify = (msg) => {
+        setToast(msg);
+        setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+      };
+
       useEffect(() => {
         safeStorage.setItem('paywise_active_account', activeAccount);
-        try {
-          const saved = safeStorage.getItem(`paywise_state_${activeAccount}`);
-          setState(saved ? JSON.parse(saved) : buildSeedState(activeAccount));
-        } catch {
-          setState(buildSeedState(activeAccount));
-        }
+        const { state: loaded, didReset, currentMonth } = loadAccountState(activeAccount);
+        setState(loaded);
         setPendingIncomeDiff(null);
+        if (didReset) {
+          notify(`Budget reset for ${currentMonth} (unused amounts carried over).`);
+        }
       }, [activeAccount]);
 
       useEffect(() => {
         try { safeStorage.setItem(`paywise_state_${activeAccount}`, JSON.stringify(state)); } catch {}
       }, [state, activeAccount]);
-
-      const notify = (msg) => {
-        setToast(msg);
-        setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
-      };
 
       const taxCalc = useMemo(() => calculateTaxes({
         state: state.profile.state, filingStatus: state.profile.filingStatus, dependents: state.profile.dependents,
@@ -1188,7 +1315,17 @@
               )}
               {activeTab === 'budget' && (
                 <BudgetView
-                  categories={state.categories} monthTx={monthTx} takeHomeMonthly={taxCalc.takeHome.monthly} carryOverUnused={state.prefs.carryOverUnused}
+                  categories={state.categories} monthTx={monthTx} takeHomeMonthly={taxCalc.takeHome.monthly}
+                  carryOverUnused={state.prefs.carryOverUnused} lastBudgetResetMonth={state.prefs.lastBudgetResetMonth || currentMonth}
+                  onReorderCategories={(fromIdx, toIdx) => {
+                    setState((prev) => {
+                      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= prev.categories.length || toIdx >= prev.categories.length) return prev;
+                      const next = [...prev.categories];
+                      const [moved] = next.splice(fromIdx, 1);
+                      next.splice(toIdx, 0, moved);
+                      return { ...prev, categories: next };
+                    });
+                  }}
                   onAddCategory={(name, monthlyLimit, isSavingsAllocation) => {
                     const m = parseMoneyInput(monthlyLimit);
                     setState((prev) => ({ ...prev, categories: [...prev.categories, { id: uid('cat'), name, monthlyLimit: m, weeklyLimit: roundCents(m / WEEKS_PER_MONTH), carryoverAmount: 0, isSavingsAllocation: Boolean(isSavingsAllocation) }] }));
@@ -1220,6 +1357,7 @@
                   onDeleteTx={(id) => { setState((prev) => ({ ...prev, transactions: prev.transactions.filter((t) => t.id !== id) })); notify('Transaction deleted.'); }}
                   onClearAllTx={() => { setState((prev) => ({ ...prev, transactions: [] })); notify('All transactions cleared for active local account.'); }}
                   onAddRecurring={(rec) => { setState((prev) => ({ ...prev, recurring: [{ ...rec, id: uid('rec'), active: true }, ...prev.recurring] })); notify('Recurring item added.'); }}
+                  onDeleteRecurring={(id) => { setState((prev) => ({ ...prev, recurring: prev.recurring.filter((r) => r.id !== id) })); notify('Recurring item removed.'); }}
                   onPostRecurring={(rec) => {
                     setState((prev) => ({ ...prev, transactions: [{ id: uid('tx'), date: new Date().toISOString().slice(0, 10), description: `${rec.description} (recurring)`, amount: rec.amount, type: rec.type, categoryId: rec.categoryId, isRecurring: true }, ...prev.transactions] }));
                     notify(`Posted "${rec.description}" to transactions.`);
@@ -1230,10 +1368,14 @@
                 <SavingsView
                   goals={state.savingsGoals}
                   onAddGoal={(g) => { setState((prev) => ({ ...prev, savingsGoals: [{ ...g, id: uid('goal'), contributions: [] }, ...prev.savingsGoals] })); notify('Savings goal created.'); }}
-                  onContribute={(id, amount) => {
-                    setState((prev) => ({ ...prev, savingsGoals: prev.savingsGoals.map((g) => g.id === id ? { ...g, currentAmount: roundCents(Number(g.currentAmount) + Number(amount)), contributions: [{ id: uid('c'), amount: roundCents(amount), date: new Date().toISOString().slice(0, 10) }, ...(g.contributions || [])] } : g) }));
-                    notify('Contribution added.');
+                  onUpdateGoalDates={(id, startDate, targetDate) => {
+                    setState((prev) => ({
+                      ...prev,
+                      savingsGoals: prev.savingsGoals.map((g) => (g.id === id ? { ...g, startDate, targetDate } : g)),
+                    }));
+                    notify('Goal dates updated.');
                   }}
+                  onContribute={(id, amount) => { setState((prev) => ({ ...prev, savingsGoals: prev.savingsGoals.map((g) => (g.id === id ? { ...g, currentAmount: roundCents(Number(g.currentAmount) + Number(amount)), contributions: [{ id: uid('c'), amount: roundCents(amount), date: new Date().toISOString().slice(0, 10) }, ...(g.contributions || [])] } : g)) })); notify('Contribution added.'); }}
                   onDeleteGoal={(id) => { setState((prev) => ({ ...prev, savingsGoals: prev.savingsGoals.filter((g) => g.id !== id) })); notify('Savings goal and linked contributions deleted.'); }}
                   onClearAllGoals={() => { setState((prev) => ({ ...prev, savingsGoals: [] })); notify('All savings goals and linked contributions cleared.'); }}
                 />
@@ -1413,6 +1555,32 @@
       const totalTarget = state.savingsGoals.reduce((s, g) => s + Number(g.targetAmount || 0), 0);
       const savingsPct = totalTarget > 0 ? Math.min(100, Math.round((totalSaved / totalTarget) * 100)) : 0;
 
+      const takeHomeMonthly = taxCalc.takeHome.monthly;
+      const unallocatedBudget = Math.max(0, roundCents(takeHomeMonthly - totalBudgetLimit));
+      const overAllocatedBudget = Math.max(0, roundCents(totalBudgetLimit - takeHomeMonthly));
+
+      const budgetPieSlices = useMemo(() => {
+        const slices = state.categories
+          .map((c, idx) => ({
+            id: c.id,
+            label: c.name,
+            value: parseMoneyInput(c.monthlyLimit),
+            color: CHART_COLORS[idx % CHART_COLORS.length],
+          }))
+          .filter((s) => s.value > 0);
+        if (unallocatedBudget > 0) {
+          slices.push({
+            id: 'unallocated',
+            label: 'Unallocated',
+            value: unallocatedBudget,
+            color: '#d5ddd8',
+          });
+        }
+        return slices;
+      }, [state.categories, unallocatedBudget]);
+
+      const pieTotal = budgetPieSlices.reduce((s, x) => s + x.value, 0);
+
       return (
         <div className="space-y-5">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
@@ -1443,7 +1611,7 @@
           )}
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="card p-4"><p className="text-xs text-[#5c6660]">Est. Take-Home / Mo</p><p className="text-xl font-semibold mt-1">{fmtUSD(taxCalc.takeHome.monthly, 0)}</p><p className="text-[11px] text-[#5c6660] mt-1">Gross {fmtUSD(taxCalc.totalGross.monthly, 0)}/mo</p></div>
+            <div className="card p-4"><p className="text-xs text-[#5c6660]">Est. Take-Home / Mo</p><p className="text-xl font-semibold mt-1">{fmtUSD(takeHomeMonthly, 0)}</p><p className="text-[11px] text-[#5c6660] mt-1">Gross {fmtUSD(taxCalc.totalGross.monthly, 0)}/mo</p></div>
             <div className="card p-4"><p className="text-xs text-[#5c6660]">Monthly Expenses</p><p className="text-xl font-semibold mt-1">{fmtUSD(totalMonthlyExpenses, 0)}</p><p className="text-[11px] text-[#5c6660] mt-1">{utilization}% of {fmtUSD(totalBudgetLimit, 0)} budget</p></div>
             <div className="card p-4"><p className="text-xs text-[#5c6660]">Remaining Budget</p><p className={`text-xl font-semibold mt-1 ${remainingBudget < 0 ? 'text-red-600' : 'text-[#5d7a69]'}`}>{fmtUSD(remainingBudget, 0)}</p><p className="text-[11px] text-[#5c6660] mt-1">Discretionary {fmtUSD(discretionaryIncome, 0)}</p></div>
             <div className="card p-4"><p className="text-xs text-[#5c6660]">Debt Balances</p><p className="text-xl font-semibold mt-1">{fmtUSD(totalDebtBalance, 0)}</p><p className="text-[11px] text-[#5c6660] mt-1">Savings {savingsPct}% ({fmtUSD(savingsAllocationsMonthly, 0)}/mo alloc)</p></div>
@@ -1466,6 +1634,38 @@
                 <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className="h-full bg-[#5d7a69]" style={{ width: `${savingsPct}%` }} /></div>
                 <div className="flex justify-between pt-2 border-t border-[#e4e8e5]"><span className="text-[#5c6660]">Annual gross</span><span className="font-medium">{fmtUSD(taxCalc.totalGross.annual, 0)}</span></div>
                 <div className="flex justify-between"><span className="text-[#5c6660]">Est. effective tax rate</span><span className="font-medium">{taxCalc.effectiveTaxRatePercent}%</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4">
+              <div>
+                <h2 className="text-sm font-semibold">Monthly Budget Allocation Pie</h2>
+                <p className="text-xs text-[#5c6660]">
+                  Allocated: <strong>{fmtUSD(totalBudgetLimit, 0)}</strong> vs. Take-Home: <strong>{fmtUSD(takeHomeMonthly, 0)}</strong>
+                  {overAllocatedBudget > 0 && <span className="text-red-600 ml-2">({fmtUSD(overAllocatedBudget, 0)} over income)</span>}
+                </p>
+              </div>
+              <button type="button" onClick={() => onNavigate('budget')} className="text-xs text-[#5d7a69] font-medium hover:underline self-start">Edit Budget →</button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-center">
+              <div className="flex justify-center">
+                <PieChartCanvas slices={budgetPieSlices} size={210} />
+              </div>
+              <div className="md:col-span-2 grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                {budgetPieSlices.map((s) => {
+                  const pct = pieTotal > 0 ? Math.round((s.value / pieTotal) * 100) : 0;
+                  return (
+                    <div key={s.id} className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-[#f8f9f8] border border-[#e4e8e5]">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: s.color }} />
+                        <span className="truncate font-medium">{s.label}</span>
+                      </div>
+                      <span className="text-[#5c6660] shrink-0">{fmtUSD(s.value, 0)} ({pct}%)</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1584,14 +1784,16 @@
     }
 
     function BudgetView({
-      categories, monthTx, takeHomeMonthly, carryOverUnused,
-      onAddCategory, onRenameCategory, onUpdateLimit, onUpdateWeeklyLimit,
+      categories, monthTx, takeHomeMonthly, carryOverUnused, lastBudgetResetMonth,
+      onReorderCategories, onAddCategory, onRenameCategory, onUpdateLimit, onUpdateWeeklyLimit,
       onDeleteCategory, onApplySuggestedTemplate,
     }) {
       const [newName, setNewName] = useState('');
       const [newLimit, setNewLimit] = useState('150');
       const [newSavings, setNewSavings] = useState(false);
       const [formError, setFormError] = useState('');
+      const [dragIndex, setDragIndex] = useState(null);
+      const [dragOverIndex, setDragOverIndex] = useState(null);
 
       const weekStartIso = useMemo(() => {
         const d = new Date();
@@ -1634,7 +1836,7 @@
             <div>
               <h1 className="text-xl sm:text-2xl font-semibold">Budget</h1>
               <p className="text-xs sm:text-sm text-[#5c6660]">
-                Est. take-home: <strong>{fmtUSD(takeHomeMonthly)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits)}/mo</strong> (~{fmtUSD(totalWeeklyLimits)}/wk)
+                Est. take-home: <strong>{fmtUSD(takeHomeMonthly)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits)}/mo</strong> (~{fmtUSD(totalWeeklyLimits)}/wk) · Auto-resets 1st of month (last: {lastBudgetResetMonth})
               </p>
             </div>
             <button type="button" onClick={onApplySuggestedTemplate} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium self-start">Apply Suggested Budget</button>
@@ -1690,22 +1892,62 @@
             <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Add Category</button>
             {formError && <p className="w-full text-xs text-red-600">{formError}</p>}
           </form>
+          <p className="text-[11px] text-[#5c6660]">Drag any category card by its <span className="font-semibold">⋮⋮</span> handle to reorder positions.</p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {categories.map((c) => {
+            {categories.map((c, idx) => {
               const spent = spentByCat[c.id] || 0;
               const weekSpent = weekSpentByCat[c.id] || 0;
               const monthlyLimit = parseMoneyInput(c.monthlyLimit);
-              const effectiveLimit = roundCents(monthlyLimit + (carryOverUnused ? parseMoneyInput(c.carryoverAmount) : 0));
+              const carryover = carryOverUnused ? parseMoneyInput(c.carryoverAmount) : 0;
+              const effectiveLimit = roundCents(monthlyLimit + carryover);
               const weeklyLimit = parseMoneyInput(c.weeklyLimit) > 0 ? parseMoneyInput(c.weeklyLimit) : roundCents(monthlyLimit / WEEKS_PER_MONTH);
               const remaining = roundCents(effectiveLimit - spent);
               const pct = effectiveLimit > 0 ? Math.min(100, Math.round((spent / effectiveLimit) * 100)) : 0;
               const weekPct = weeklyLimit > 0 ? Math.min(100, Math.round((weekSpent / weeklyLimit) * 100)) : 0;
               const overspent = remaining < 0;
               const weekOver = weekSpent > weeklyLimit && weeklyLimit > 0;
+              const isDropTarget = dragOverIndex === idx && dragIndex !== idx;
               return (
-                <div key={c.id} className="card p-4 space-y-2.5">
+                <div
+                  key={c.id}
+                  draggable
+                  onDragStart={(e) => {
+                    setDragIndex(idx);
+                    if (e.dataTransfer) {
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(idx));
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverIndex !== idx) setDragOverIndex(idx);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = dragIndex !== null ? dragIndex : Number(e.dataTransfer?.getData('text/plain'));
+                    if (Number.isInteger(from) && from !== idx) {
+                      onReorderCategories(from, idx);
+                    }
+                    setDragIndex(null);
+                    setDragOverIndex(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragIndex(null);
+                    setDragOverIndex(null);
+                  }}
+                  className={`card p-4 space-y-2.5 transition-all ${dragIndex === idx ? 'opacity-60 scale-[0.99]' : ''} ${isDropTarget ? 'ring-2 ring-[#5d7a69] border-[#5d7a69]' : ''}`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <input value={c.name} onChange={(e) => onRenameCategory(c.id, e.target.value)} className="font-medium text-sm bg-transparent border-b border-transparent focus:border-[#5d7a69] focus:outline-none min-w-[110px] flex-1" />
+                    <div className="flex items-center gap-2 min-w-[120px] flex-1">
+                      <span
+                        title="Drag to reorder"
+                        aria-label={`Drag ${c.name}`}
+                        className="cursor-grab active:cursor-grabbing text-[#5c6660] hover:text-[#1f2421] select-none text-xs px-1"
+                      >
+                        ⋮⋮
+                      </span>
+                      <input value={c.name} onChange={(e) => onRenameCategory(c.id, e.target.value)} className="font-medium text-sm bg-transparent border-b border-transparent focus:border-[#5d7a69] focus:outline-none min-w-[90px] flex-1" />
+                    </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[11px] text-[#5c6660]">$/wk</span>
                       <DraftMoneyInput
@@ -1726,7 +1968,7 @@
                   </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className={`h-full ${overspent ? 'bg-red-500' : 'bg-[#5d7a69]'}`} style={{ width: `${pct}%` }} /></div>
                   <div className="flex justify-between text-[11px] text-[#5c6660]">
-                    <span>Mo: {fmtUSD(spent)} of {fmtUSD(effectiveLimit)}</span>
+                    <span>Mo: {fmtUSD(spent)} of {fmtUSD(effectiveLimit)}{carryover > 0 ? ` (+${fmtUSD(carryover, 0)} roll)` : ''}</span>
                     <span className={overspent ? 'text-red-600 font-medium' : 'text-[#5d7a69] font-medium'}>{overspent ? `Over ${fmtUSD(Math.abs(remaining))}` : `${fmtUSD(remaining)} left`}</span>
                   </div>
                   <div className="flex justify-between text-[11px] text-[#5c6660] pt-1 border-t border-[#e4e8e5]/70">
@@ -1741,7 +1983,7 @@
       );
     }
 
-    function TransactionsView({ transactions, recurring, categories, categoryMap, onAddTx, onEditTx, onDeleteTx, onClearAllTx, onAddRecurring, onPostRecurring }) {
+    function TransactionsView({ transactions, recurring, categories, categoryMap, onAddTx, onEditTx, onDeleteTx, onClearAllTx, onAddRecurring, onDeleteRecurring, onPostRecurring }) {
       const [search, setSearch] = useState('');
       const [typeFilter, setTypeFilter] = useState('all');
       const [catFilter, setCatFilter] = useState('all');
@@ -1789,7 +2031,7 @@
           <form onSubmit={submitTx} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
             <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="text" required placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <input type="number" required min="0.01" step="0.01" inputMode="decimal" placeholder="Amount ($)" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+            <input type="text" inputMode="decimal" required placeholder="Amount ($)" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs"><option value="expense">Expense</option><option value="income">Income</option></select>
             <div className="flex gap-1.5">
               {form.type === 'expense' && (
@@ -1842,17 +2084,25 @@
             <h2 className="text-sm font-semibold">Recurring Templates</h2>
             <form onSubmit={(e) => { e.preventDefault(); const amt = parseMoneyInput(recForm.amount); if (!recForm.description.trim() || !(amt > 0)) return; onAddRecurring({ ...recForm, amount: amt }); setRecForm((p) => ({ ...p, description: '', amount: '' })); }} className="flex flex-wrap gap-2">
               <input type="text" required placeholder="Recurring bill / pay" value={recForm.description} onChange={(e) => setRecForm({ ...recForm, description: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1 min-w-[160px]" />
-              <input type="number" required min="0.01" step="0.01" inputMode="decimal" placeholder="Amount" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs w-28" />
+              <input type="text" inputMode="decimal" required placeholder="Amount" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs w-28" />
               <select value={recForm.frequency} onChange={(e) => setRecForm({ ...recForm, frequency: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs"><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="annually">Annually</option></select>
               <button type="submit" className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Add Recurring</button>
             </form>
             <div className="divide-y divide-[#e4e8e5] text-xs">
-              {recurring.map((r) => (
-                <div key={r.id} className="py-2 flex items-center justify-between gap-2">
-                  <div><span className="font-medium">{r.description}</span><span className="text-[#5c6660] ml-2">({r.frequency} · next {r.nextDate})</span></div>
-                  <div className="flex items-center gap-3"><span className="font-semibold">{fmtUSD(r.amount)}</span><button type="button" onClick={() => onPostRecurring(r)} className="px-2.5 py-1 rounded-lg bg-[#eef3f0] text-[#5d7a69] font-medium">Post Now</button></div>
-                </div>
-              ))}
+              {recurring.length === 0 ? (
+                <p className="py-3 text-[#5c6660]">No recurring templates configured.</p>
+              ) : (
+                recurring.map((r) => (
+                  <div key={r.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div><span className="font-medium">{r.description}</span><span className="text-[#5c6660] ml-2">({r.frequency} · next {r.nextDate})</span></div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold mr-1">{fmtUSD(r.amount)}</span>
+                      <button type="button" onClick={() => onPostRecurring(r)} className="px-2.5 py-1 rounded-lg bg-[#eef3f0] text-[#5d7a69] font-medium">Post Now</button>
+                      <button type="button" onClick={() => onDeleteRecurring(r.id)} className="px-2.5 py-1 rounded-lg border border-[#e4e8e5] text-red-600 hover:bg-red-50 font-medium">Delete</button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
 
@@ -1882,8 +2132,11 @@
       );
     }
 
-    function SavingsView({ goals, onAddGoal, onContribute, onDeleteGoal, onClearAllGoals }) {
-      const [form, setForm] = useState({ name: '', targetAmount: '5000', currentAmount: '0', targetDate: '2027-12-01', contributionFrequency: 'monthly', contributionAmount: '250' });
+    function SavingsView({ goals, onAddGoal, onUpdateGoalDates, onContribute, onDeleteGoal, onClearAllGoals }) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const [form, setForm] = useState({ name: '', targetAmount: '5000', currentAmount: '0', startDate: todayIso, targetDate: '2027-12-01', contributionFrequency: 'monthly', contributionAmount: '250' });
+      const [editingDatesId, setEditingDatesId] = useState(null);
+      const [dateDrafts, setDateDrafts] = useState({ startDate: todayIso, targetDate: '' });
       const [contribInputs, setContribInputs] = useState({});
       const [pendingDelete, setPendingDelete] = useState(null);
       const [deleteStep, setDeleteStep] = useState(1);
@@ -1893,10 +2146,18 @@
         [goals]
       );
 
+      const newGoalPace = useMemo(
+        () => computeSuggestedMonthlyContribution(form.currentAmount, form.targetAmount, form.startDate, form.targetDate),
+        [form.currentAmount, form.targetAmount, form.startDate, form.targetDate]
+      );
+
       return (
         <div className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <h1 className="text-xl sm:text-2xl font-semibold">Savings Goals</h1>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-semibold">Savings Goals</h1>
+              <p className="text-xs sm:text-sm text-[#5c6660]">Suggested monthly contributions are calculated from each goal&apos;s start date (current income week) to its target date.</p>
+            </div>
             {goals.length > 0 && (
               <button
                 type="button"
@@ -1907,28 +2168,134 @@
               </button>
             )}
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim()) return; onAddGoal({ name: form.name.trim(), targetAmount: Math.max(1, parseMoneyInput(form.targetAmount, 100)), currentAmount: parseMoneyInput(form.currentAmount), targetDate: form.targetDate, contributionFrequency: form.contributionFrequency, contributionAmount: parseMoneyInput(form.contributionAmount) }); setForm((p) => ({ ...p, name: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
-            <input type="text" required placeholder="Goal name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <input type="number" min="1" step="0.01" inputMode="decimal" placeholder="Target ($)" value={form.targetAmount} onChange={(e) => setForm({ ...form, targetAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="Starting ($)" value={form.currentAmount} onChange={(e) => setForm({ ...form, currentAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <input type="date" value={form.targetDate} onChange={(e) => setForm({ ...form, targetDate: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Create Goal</button>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!form.name.trim()) return;
+              const startDate = form.startDate || new Date().toISOString().slice(0, 10);
+              const pace = computeSuggestedMonthlyContribution(form.currentAmount, form.targetAmount, startDate, form.targetDate);
+              onAddGoal({
+                name: form.name.trim(),
+                targetAmount: Math.max(1, parseMoneyInput(form.targetAmount, 100)),
+                currentAmount: parseMoneyInput(form.currentAmount),
+                startDate,
+                targetDate: form.targetDate || null,
+                contributionFrequency: form.contributionFrequency,
+                contributionAmount: pace.suggestedMonthly ?? parseMoneyInput(form.contributionAmount),
+              });
+              setForm((p) => ({ ...p, name: '', startDate: new Date().toISOString().slice(0, 10) }));
+            }}
+            className="card p-4 space-y-3"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+              <input type="text" required placeholder="Goal name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+              <input type="text" inputMode="decimal" required placeholder="Target ($)" value={form.targetAmount} onChange={(e) => setForm({ ...form, targetAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+              <input type="text" inputMode="decimal" placeholder="Starting ($)" value={form.currentAmount} onChange={(e) => setForm({ ...form, currentAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+              <label className="text-[11px] text-[#5c6660] flex flex-col gap-0.5">
+                Start Date
+                <input type="date" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" />
+              </label>
+              <label className="text-[11px] text-[#5c6660] flex flex-col gap-0.5">
+                Target Date
+                <input type="date" value={form.targetDate} onChange={(e) => setForm({ ...form, targetDate: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#5c6660]">
+              <span>
+                Suggested pace:{' '}
+                {newGoalPace.suggestedMonthly !== null ? (
+                  <strong className="text-[#5d7a69]">{fmtUSD(newGoalPace.suggestedMonthly)}/mo</strong>
+                ) : (
+                  <span>Set a target date</span>
+                )}
+                {newGoalPace.months ? ` over ~${newGoalPace.months} mo` : ''}
+              </span>
+              <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Create Goal</button>
+            </div>
           </form>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {goals.map((g) => {
               const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100)) : 0;
               const remaining = Math.max(0, roundCents(g.targetAmount - g.currentAmount));
+              const effectiveStart = g.startDate || todayIso;
+              const pace = computeSuggestedMonthlyContribution(g.currentAmount, g.targetAmount, effectiveStart, g.targetDate);
+              const isEditing = editingDatesId === g.id;
               return (
                 <div key={g.id} className="card p-5 space-y-3">
                   <div className="flex items-start justify-between gap-2">
-                    <div><h2 className="font-semibold text-sm">{g.name}</h2><p className="text-xs text-[#5c6660]">{fmtUSD(g.currentAmount)} of {fmtUSD(g.targetAmount)} ({pct}%)</p></div>
-                    <button type="button" onClick={() => { setPendingDelete(g); setDeleteStep(1); }} className="text-xs px-2.5 py-1 rounded-lg border border-[#e4e8e5] text-[#5c6660] hover:text-red-700 hover:bg-red-50">Delete</button>
+                    <div>
+                      <h2 className="font-semibold text-sm">{g.name}</h2>
+                      <p className="text-xs text-[#5c6660]">{fmtUSD(g.currentAmount)} of {fmtUSD(g.targetAmount)} ({pct}%)</p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditing) {
+                            setEditingDatesId(null);
+                          } else {
+                            setEditingDatesId(g.id);
+                            setDateDrafts({ startDate: effectiveStart, targetDate: g.targetDate || '' });
+                          }
+                        }}
+                        className="text-xs px-2.5 py-1 rounded-lg border border-[#e4e8e5] text-[#5d7a69] hover:bg-[#eef3f0]"
+                      >
+                        {isEditing ? 'Close' : 'Edit Dates'}
+                      </button>
+                      <button type="button" onClick={() => { setPendingDelete(g); setDeleteStep(1); }} className="text-xs px-2.5 py-1 rounded-lg border border-[#e4e8e5] text-[#5c6660] hover:text-red-700 hover:bg-red-50">Delete</button>
+                    </div>
                   </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className="h-full bg-[#5d7a69]" style={{ width: `${pct}%` }} /></div>
-                  <p className="text-[11px] text-[#5c6660]">Remaining: <strong>{fmtUSD(remaining)}</strong> · Target: {g.targetDate || 'Open'} · {(g.contributions || []).length} contributions</p>
+                  <div className="flex flex-wrap justify-between gap-2 text-[11px] text-[#5c6660]">
+                    <span>Remaining: <strong>{fmtUSD(remaining)}</strong> · Started: {effectiveStart} · Target: {g.targetDate || 'Open'}</span>
+                    <span>{(g.contributions || []).length} contributions</span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#f8f9f8] border border-[#e4e8e5] text-xs flex items-center justify-between">
+                    <span className="text-[#5c6660]">Suggested monthly contribution</span>
+                    <span className="font-semibold text-[#5d7a69]">
+                      {pace.suggestedMonthly !== null ? `${fmtUSD(pace.suggestedMonthly)}/mo (~${pace.months} mo)` : 'Set target date'}
+                    </span>
+                  </div>
+                  {isEditing && (
+                    <div className="p-3 rounded-xl bg-[#eef3f0]/50 border border-[#5d7a69]/25 space-y-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label className="text-[11px] text-[#5c6660]">
+                          Start Date (Income Week)
+                          <input
+                            type="date"
+                            value={dateDrafts.startDate}
+                            onChange={(e) => setDateDrafts((d) => ({ ...d, startDate: e.target.value }))}
+                            className="mt-1 w-full rounded-lg border border-[#e4e8e5] bg-white px-2.5 py-1.5 text-xs text-[#1f2421]"
+                          />
+                        </label>
+                        <label className="text-[11px] text-[#5c6660]">
+                          Target Date
+                          <input
+                            type="date"
+                            value={dateDrafts.targetDate}
+                            onChange={(e) => setDateDrafts((d) => ({ ...d, targetDate: e.target.value }))}
+                            className="mt-1 w-full rounded-lg border border-[#e4e8e5] bg-white px-2.5 py-1.5 text-xs text-[#1f2421]"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button type="button" onClick={() => setEditingDatesId(null)} className="px-3 py-1.5 rounded-lg border border-[#e4e8e5] bg-white text-xs">Cancel</button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateGoalDates(g.id, dateDrafts.startDate || todayIso, dateDrafts.targetDate || null);
+                            setEditingDatesId(null);
+                          }}
+                          className="btn-sage px-3 py-1.5 rounded-lg text-xs font-medium"
+                        >
+                          Save Dates
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="flex gap-2">
-                    <input type="number" min="0.01" step="0.01" inputMode="decimal" placeholder="Contribution $" value={contribInputs[g.id] || ''} onChange={(e) => setContribInputs((p) => ({ ...p, [g.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
+                    <input type="text" inputMode="decimal" placeholder="Contribution $" value={contribInputs[g.id] || ''} onChange={(e) => setContribInputs((p) => ({ ...p, [g.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
                     <button type="button" onClick={() => { const amt = parseMoneyInput(contribInputs[g.id]); if (!(amt > 0)) return; onContribute(g.id, amt); setContribInputs((p) => ({ ...p, [g.id]: '' })); }} className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Contribute</button>
                   </div>
                 </div>
@@ -2175,7 +2542,7 @@
               <label className="text-xs text-[#5c6660]">Tax State<select value={state.profile.state} onChange={(e) => onUpdateProfile({ state: e.target.value })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]"><option value="TX">Texas</option><option value="CA">California</option></select></label>
               <label className="text-xs text-[#5c6660]">Next Paycheck Anchor Date<input type="date" value={state.prefs.payAnchorDate} onChange={(e) => onUpdatePrefs({ payAnchorDate: e.target.value })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
             </div>
-            <label className="inline-flex items-center gap-2 text-xs text-[#1f2421]"><input type="checkbox" checked={Boolean(state.prefs.carryOverUnused)} onChange={(e) => onUpdatePrefs({ carryOverUnused: e.target.checked })} className="accent-[#5d7a69]" />Carry over unused budget amounts</label>
+            <label className="inline-flex items-center gap-2 text-xs text-[#1f2421]"><input type="checkbox" checked={Boolean(state.prefs.carryOverUnused)} onChange={(e) => onUpdatePrefs({ carryOverUnused: e.target.checked })} className="accent-[#5d7a69]" />Carry over unused budget amounts on 1st-of-month reset</label>
             <div className="pt-2 flex flex-wrap gap-2">
               <button type="button" onClick={onExportCSV} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Download Overview CSV</button>
               <button type="button" onClick={onExportJSON} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Backup JSON</button>
