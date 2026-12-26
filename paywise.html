@@ -68,6 +68,8 @@
     const { useState, useEffect, useMemo, useRef, Component } = React;
 
     const CHART_COLORS = ['#5d7a69', '#6d8299', '#9c7a6b', '#7f8f7a', '#8c7d65', '#5a6f73', '#a3897b'];
+    const PROFILE_BUNDLE_VERSION = 1;
+    const MAX_PROFILE_UPLOAD_BYTES = 5 * 1024 * 1024;
 
     /* =========================================================================
        0. Safari / iOS-Safe Storage & Error Boundary
@@ -123,12 +125,18 @@
     }
 
     /* =========================================================================
-       1. Money, Dates, Safe CSV/JSON Export & Helpers
+       1. Money, Dates, Safe CSV/JSON Export, Profile Bundle & Helpers
        ========================================================================= */
     function roundCents(val) {
       const n = Number(val);
       if (!Number.isFinite(n)) return 0;
       return Math.round((n + Number.EPSILON) * 100) / 100;
+    }
+
+    function clampMoney(val, fallback = 0) {
+      const n = typeof val === 'number' ? val : Number(val);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.max(0, Math.min(100000000, roundCents(n)));
     }
 
     function fmtUSD(amount, decimals = 2) {
@@ -192,6 +200,244 @@
         return new Date(y, m + 1, 1).toISOString().slice(0, 10);
       }
       return new Date(today.getFullYear(), today.getMonth() + 1, 1).toISOString().slice(0, 10);
+    }
+
+    function isPlainObject(val) {
+      return typeof val === 'object' && val !== null && !Array.isArray(val);
+    }
+
+    function buildProfileBundle(accountId, appState) {
+      return {
+        app: 'paywise',
+        schemaVersion: PROFILE_BUNDLE_VERSION,
+        exportedAt: new Date().toISOString(),
+        sourceAccountId: accountId,
+        profile: {
+          fullName: String(appState.profile?.fullName || '').slice(0, 120),
+          state: appState.profile?.state === 'CA' ? 'CA' : 'TX',
+          city: String(appState.profile?.city || '').slice(0, 100),
+          filingStatus: ['single', 'married_jointly', 'head_of_household'].includes(appState.profile?.filingStatus)
+            ? appState.profile.filingStatus
+            : 'single',
+          dependents: Math.max(0, Math.min(20, Math.round(clampMoney(appState.profile?.dependents)))),
+        },
+        prefs: {
+          carryOverUnused: appState.prefs?.carryOverUnused !== false,
+          payAnchorDate:
+            typeof appState.prefs?.payAnchorDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(appState.prefs.payAnchorDate)
+              ? appState.prefs.payAnchorDate
+              : new Date().toISOString().slice(0, 10),
+        },
+        income: {
+          label: String(appState.income?.label || 'Hourly Role').slice(0, 120),
+          hourlyRate: clampMoney(appState.income?.hourlyRate, 24),
+          regularHoursPerWeek: Math.min(168, clampMoney(appState.income?.regularHoursPerWeek, 40)),
+          overtimeHoursPerWeek: Math.min(168, clampMoney(appState.income?.overtimeHoursPerWeek, 0)),
+          overtimeMultiplier: Math.max(1, Math.min(5, clampMoney(appState.income?.overtimeMultiplier, 1.5))),
+          payFrequency: ['weekly', 'biweekly', 'semimonthly', 'monthly'].includes(appState.income?.payFrequency)
+            ? appState.income.payFrequency
+            : 'biweekly',
+          preTaxDeductionsMonthly: clampMoney(appState.income?.preTaxDeductionsMonthly),
+          retirementMonthly: clampMoney(appState.income?.retirementMonthly),
+          healthInsuranceMonthly: clampMoney(appState.income?.healthInsuranceMonthly),
+          federalQualifiedOvertimeDeductionAnnual: clampMoney(appState.income?.federalQualifiedOvertimeDeductionAnnual),
+        },
+        scenarios: Array.isArray(appState.scenarios) ? appState.scenarios.slice(0, 50) : [],
+        categories: Array.isArray(appState.categories) ? appState.categories.slice(0, 100) : [],
+        transactions: Array.isArray(appState.transactions) ? appState.transactions.slice(0, 5000) : [],
+        recurring: Array.isArray(appState.recurring) ? appState.recurring.slice(0, 200) : [],
+        savingsGoals: Array.isArray(appState.savingsGoals) ? appState.savingsGoals.slice(0, 200) : [],
+        debts: Array.isArray(appState.debts) ? appState.debts.slice(0, 200) : [],
+      };
+    }
+
+    function validateProfileBundleObject(raw) {
+      if (!isPlainObject(raw)) return { error: 'Profile backup must be a JSON object.' };
+      if (raw.app !== 'paywise' || raw.schemaVersion !== PROFILE_BUNDLE_VERSION) {
+        return { error: 'Unsupported or missing Paywise profile schemaVersion (expected 1).' };
+      }
+      if (!isPlainObject(raw.profile) || !isPlainObject(raw.income)) {
+        return { error: 'Profile bundle is missing profile or income fields.' };
+      }
+      const taxState = raw.profile.state === 'CA' || raw.profile.state === 'TX' ? raw.profile.state : null;
+      const filingStatus = ['single', 'married_jointly', 'head_of_household'].includes(raw.profile.filingStatus)
+        ? raw.profile.filingStatus
+        : null;
+      if (!taxState || !filingStatus) {
+        return { error: 'Profile must include a valid state (CA or TX) and filing status.' };
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const prefsObj = isPlainObject(raw.prefs) ? raw.prefs : {};
+      const categories = (Array.isArray(raw.categories) ? raw.categories : [])
+        .filter(isPlainObject)
+        .slice(0, 100)
+        .map((c, idx) => {
+          const monthlyLimit = clampMoney(c.monthlyLimit);
+          const weeklyLimit = c.weeklyLimit !== undefined ? clampMoney(c.weeklyLimit) : roundCents(monthlyLimit / 4.333);
+          return {
+            id: typeof c.id === 'string' && c.id ? c.id : uid('cat'),
+            name: String(c.name || `Category ${idx + 1}`).slice(0, 80),
+            monthlyLimit,
+            weeklyLimit,
+            carryoverAmount: clampMoney(c.carryoverAmount),
+            isSavingsAllocation: Boolean(c.isSavingsAllocation),
+          };
+        });
+
+      const validCatIds = new Set(categories.map((c) => c.id));
+      const transactions = (Array.isArray(raw.transactions) ? raw.transactions : [])
+        .filter(isPlainObject)
+        .slice(0, 5000)
+        .map((t) => ({
+          id: typeof t.id === 'string' && t.id ? t.id : uid('tx'),
+          date: typeof t.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t.date) ? t.date : today,
+          description: String(t.description || 'Imported transaction').slice(0, 200),
+          amount: clampMoney(t.amount),
+          type: t.type === 'income' ? 'income' : 'expense',
+          categoryId: t.type === 'income' ? null : (validCatIds.has(t.categoryId) ? t.categoryId : null),
+          isRecurring: Boolean(t.isRecurring),
+        }));
+
+      const savingsGoals = (Array.isArray(raw.savingsGoals) ? raw.savingsGoals : [])
+        .filter(isPlainObject)
+        .slice(0, 200)
+        .map((g) => ({
+          id: typeof g.id === 'string' && g.id ? g.id : uid('goal'),
+          name: String(g.name || 'Savings Goal').slice(0, 120),
+          targetAmount: Math.max(1, clampMoney(g.targetAmount, 100)),
+          currentAmount: clampMoney(g.currentAmount),
+          targetDate: typeof g.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(g.targetDate) ? g.targetDate : null,
+          contributionFrequency: ['weekly', 'biweekly', 'monthly'].includes(g.contributionFrequency) ? g.contributionFrequency : 'monthly',
+          contributionAmount: clampMoney(g.contributionAmount),
+          contributions: Array.isArray(g.contributions)
+            ? g.contributions.filter(isPlainObject).slice(0, 500).map((c) => ({
+                id: typeof c.id === 'string' && c.id ? c.id : uid('c'),
+                amount: clampMoney(c.amount),
+                date: typeof c.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.date) ? c.date : today,
+              }))
+            : [],
+        }));
+
+      const debts = (Array.isArray(raw.debts) ? raw.debts : [])
+        .filter(isPlainObject)
+        .slice(0, 200)
+        .map((d) => ({
+          id: typeof d.id === 'string' && d.id ? d.id : uid('debt'),
+          name: String(d.name || 'Debt Account').slice(0, 120),
+          type: ['credit_card', 'student_loan', 'auto_loan', 'personal_loan', 'other'].includes(d.type) ? d.type : 'other',
+          balance: clampMoney(d.balance),
+          apr: Math.max(0, Math.min(100, clampMoney(d.apr))),
+          minPayment: clampMoney(d.minPayment),
+          dueDay: Math.max(1, Math.min(31, Math.round(clampMoney(d.dueDay, 1)))),
+        }));
+
+      const recurring = (Array.isArray(raw.recurring) ? raw.recurring : [])
+        .filter(isPlainObject)
+        .slice(0, 200)
+        .map((r) => ({
+          id: typeof r.id === 'string' && r.id ? r.id : uid('rec'),
+          description: String(r.description || 'Recurring Item').slice(0, 120),
+          amount: clampMoney(r.amount),
+          type: r.type === 'income' ? 'income' : 'expense',
+          categoryId: r.type === 'income' ? null : (validCatIds.has(r.categoryId) ? r.categoryId : null),
+          frequency: ['weekly', 'biweekly', 'monthly', 'quarterly', 'annually'].includes(r.frequency) ? r.frequency : 'monthly',
+          nextDate: typeof r.nextDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.nextDate) ? r.nextDate : today,
+          active: r.active !== false,
+        }));
+
+      const scenarios = (Array.isArray(raw.scenarios) ? raw.scenarios : [])
+        .filter(isPlainObject)
+        .slice(0, 50)
+        .map((s) => ({
+          id: typeof s.id === 'string' && s.id ? s.id : uid('sc'),
+          name: String(s.name || 'Scenario').slice(0, 100),
+          hourlyRate: clampMoney(s.hourlyRate, 24),
+          regularHoursPerWeek: Math.min(168, clampMoney(s.regularHoursPerWeek, 40)),
+          overtimeHoursPerWeek: Math.min(168, clampMoney(s.overtimeHoursPerWeek, 0)),
+          overtimeMultiplier: Math.max(1, Math.min(5, clampMoney(s.overtimeMultiplier, 1.5))),
+          payFrequency: ['weekly', 'biweekly', 'semimonthly', 'monthly'].includes(s.payFrequency) ? s.payFrequency : 'biweekly',
+        }));
+
+      return {
+        bundle: {
+          app: 'paywise',
+          schemaVersion: 1,
+          exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : new Date().toISOString(),
+          profile: {
+            fullName: String(raw.profile.fullName || '').slice(0, 120),
+            state: taxState,
+            city: String(raw.profile.city || '').slice(0, 100),
+            filingStatus,
+            dependents: Math.max(0, Math.min(20, Math.round(clampMoney(raw.profile.dependents)))),
+          },
+          prefs: {
+            carryOverUnused: prefsObj.carryOverUnused !== false,
+            payAnchorDate: typeof prefsObj.payAnchorDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prefsObj.payAnchorDate) ? prefsObj.payAnchorDate : today,
+          },
+          income: {
+            label: String(raw.income.label || 'Hourly Role').slice(0, 120),
+            hourlyRate: clampMoney(raw.income.hourlyRate, 24),
+            regularHoursPerWeek: Math.min(168, clampMoney(raw.income.regularHoursPerWeek, 40)),
+            overtimeHoursPerWeek: Math.min(168, clampMoney(raw.income.overtimeHoursPerWeek, 0)),
+            overtimeMultiplier: Math.max(1, Math.min(5, clampMoney(raw.income.overtimeMultiplier, 1.5))),
+            payFrequency: ['weekly', 'biweekly', 'semimonthly', 'monthly'].includes(raw.income.payFrequency) ? raw.income.payFrequency : 'biweekly',
+            preTaxDeductionsMonthly: clampMoney(raw.income.preTaxDeductionsMonthly),
+            retirementMonthly: clampMoney(raw.income.retirementMonthly),
+            healthInsuranceMonthly: clampMoney(raw.income.healthInsuranceMonthly),
+            federalQualifiedOvertimeDeductionAnnual: clampMoney(raw.income.federalQualifiedOvertimeDeductionAnnual),
+          },
+          scenarios,
+          categories,
+          transactions,
+          recurring,
+          savingsGoals,
+          debts,
+        },
+      };
+    }
+
+    function mergeBundleIntoState(currentState, bundle) {
+      const catByName = new Map(currentState.categories.map((c) => [c.name.toLowerCase(), c]));
+      const mergedCategories = [...currentState.categories];
+      for (const c of bundle.categories) {
+        const key = c.name.toLowerCase();
+        if (!catByName.has(key)) {
+          const item = { ...c, id: uid('cat') };
+          mergedCategories.push(item);
+          catByName.set(key, item);
+        }
+      }
+      const existingTxKeys = new Set(currentState.transactions.map((t) => `${t.date}|${t.type}|${t.amount}|${t.description}`));
+      const addedTx = bundle.transactions
+        .filter((t) => !existingTxKeys.has(`${t.date}|${t.type}|${t.amount}|${t.description}`))
+        .map((t) => ({ ...t, id: uid('tx') }));
+      const existingGoalNames = new Set(currentState.savingsGoals.map((g) => g.name.toLowerCase()));
+      const addedGoals = bundle.savingsGoals
+        .filter((g) => !existingGoalNames.has(g.name.toLowerCase()))
+        .map((g) => ({ ...g, id: uid('goal') }));
+      const existingDebtNames = new Set(currentState.debts.map((d) => d.name.toLowerCase()));
+      const addedDebts = bundle.debts
+        .filter((d) => !existingDebtNames.has(d.name.toLowerCase()))
+        .map((d) => ({ ...d, id: uid('debt') }));
+      const existingRecNames = new Set(currentState.recurring.map((r) => r.description.toLowerCase()));
+      const addedRec = bundle.recurring
+        .filter((r) => !existingRecNames.has(r.description.toLowerCase()))
+        .map((r) => ({ ...r, id: uid('rec') }));
+
+      return {
+        ...currentState,
+        profile: {
+          ...currentState.profile,
+          fullName: bundle.profile.fullName || currentState.profile.fullName,
+          city: bundle.profile.city || currentState.profile.city,
+        },
+        categories: mergedCategories,
+        transactions: [...addedTx, ...currentState.transactions],
+        savingsGoals: [...addedGoals, ...currentState.savingsGoals],
+        debts: [...addedDebts, ...currentState.debts],
+        recurring: [...addedRec, ...currentState.recurring],
+      };
     }
 
     /* =========================================================================
@@ -767,6 +1013,13 @@
         notify('Overview JSON downloaded.');
       };
 
+      const downloadProfileBundle = () => {
+        const bundle = buildProfileBundle(activeAccount, state);
+        const stamp = new Date().toISOString().slice(0, 10);
+        triggerDownload(`paywise-profile-${activeAccount}-${stamp}.json`, JSON.stringify(bundle, null, 2), 'application/json');
+        notify('Profile JSON downloaded.');
+      };
+
       const handleUpdateIncome = (nextIncome, nextProfilePatch) => {
         const oldMonthly = taxCalc.takeHome.monthly;
         const nextProfile = { ...state.profile, ...(nextProfilePatch || {}) };
@@ -880,11 +1133,19 @@
                 <BudgetView
                   categories={state.categories} monthTx={monthTx} takeHomeMonthly={taxCalc.takeHome.monthly} carryOverUnused={state.prefs.carryOverUnused}
                   onAddCategory={(name, monthlyLimit, isSavingsAllocation) => {
-                    setState((prev) => ({ ...prev, categories: [...prev.categories, { id: uid('cat'), name, monthlyLimit: roundCents(monthlyLimit), weeklyLimit: roundCents(monthlyLimit / 4.333), carryoverAmount: 0, isSavingsAllocation: Boolean(isSavingsAllocation) }] }));
+                    const m = roundCents(monthlyLimit);
+                    setState((prev) => ({ ...prev, categories: [...prev.categories, { id: uid('cat'), name, monthlyLimit: m, weeklyLimit: roundCents(m / 4.333), carryoverAmount: 0, isSavingsAllocation: Boolean(isSavingsAllocation) }] }));
                     notify(`Added category "${name}".`);
                   }}
                   onRenameCategory={(id, name) => setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, name } : c)) }))}
-                  onUpdateLimit={(id, monthlyLimit) => setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, monthlyLimit: roundCents(monthlyLimit), weeklyLimit: roundCents(monthlyLimit / 4.333) } : c)) }))}
+                  onUpdateLimit={(id, monthlyLimit) => {
+                    const m = Math.max(0, roundCents(monthlyLimit));
+                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, monthlyLimit: m, weeklyLimit: roundCents(m / 4.333) } : c)) }));
+                  }}
+                  onUpdateWeeklyLimit={(id, weeklyLimit) => {
+                    const w = Math.max(0, roundCents(weeklyLimit));
+                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, weeklyLimit: w, monthlyLimit: roundCents(w * 4.333) } : c)) }));
+                  }}
                   onDeleteCategory={(id) => { setState((prev) => ({ ...prev, categories: prev.categories.filter((c) => c.id !== id) })); notify('Category removed.'); }}
                   onApplySuggestedTemplate={() => {
                     const incomeM = taxCalc.takeHome.monthly || 3600;
@@ -938,8 +1199,29 @@
                   onUpdateProfile={(patch) => { setState((prev) => ({ ...prev, profile: { ...prev.profile, ...patch } })); notify('Profile settings saved.'); }}
                   onUpdatePrefs={(patch) => { setState((prev) => ({ ...prev, prefs: { ...prev.prefs, ...patch } })); notify('Preferences saved.'); }}
                   onExportCSV={downloadOverviewCSV}
+                  onExportProfileBundle={downloadProfileBundle}
                   onExportJSON={() => { triggerDownload(`paywise-backup-${activeAccount}-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ account: activeAccount, state }, null, 2), 'application/json'); notify('Full JSON backup exported.'); }}
                   onImportJSON={(raw) => { if (!raw?.state?.profile || !raw?.state?.income) return notify('Invalid JSON backup file.'); setState(raw.state); notify('Backup restored into active local account.'); }}
+                  onApplyProfileBundle={(bundle, mode) => {
+                    if (mode === 'replace') {
+                      setState({
+                        profile: bundle.profile,
+                        prefs: bundle.prefs,
+                        income: bundle.income,
+                        scenarios: bundle.scenarios,
+                        categories: bundle.categories,
+                        transactions: bundle.transactions,
+                        recurring: bundle.recurring,
+                        savingsGoals: bundle.savingsGoals,
+                        debts: bundle.debts,
+                      });
+                      notify('Replaced active local account with imported profile bundle.');
+                    } else {
+                      setState((prev) => mergeBundleIntoState(prev, bundle));
+                      notify('Merged profile bundle into active local account.');
+                    }
+                  }}
+                  onNotify={notify}
                   onResetAccount={() => { setState(buildSeedState(activeAccount)); notify('Local account reset to seed data.'); }}
                   onOpenSupabaseModal={() => setShowSupabaseModal(true)}
                 />
@@ -1244,28 +1526,49 @@
       );
     }
 
-    function BudgetView({ categories, monthTx, takeHomeMonthly, carryOverUnused, onAddCategory, onRenameCategory, onUpdateLimit, onDeleteCategory, onApplySuggestedTemplate }) {
+    function BudgetView({
+      categories, monthTx, takeHomeMonthly, carryOverUnused,
+      onAddCategory, onRenameCategory, onUpdateLimit, onUpdateWeeklyLimit,
+      onDeleteCategory, onApplySuggestedTemplate,
+    }) {
       const [newName, setNewName] = useState('');
       const [newLimit, setNewLimit] = useState('150');
       const [newSavings, setNewSavings] = useState(false);
 
-      const spentByCat = useMemo(() => {
+      const weekStartIso = useMemo(() => {
+        const d = new Date();
+        d.setHours(0, 0, 0, 0);
+        d.setDate(d.getDate() - 6);
+        return d.toISOString().slice(0, 10);
+      }, []);
+
+      const { spentByCat, weekSpentByCat } = useMemo(() => {
         const m = {};
+        const w = {};
         for (const t of monthTx) {
           if (t.type !== 'expense') continue;
-          m[t.categoryId] = roundCents((m[t.categoryId] || 0) + Number(t.amount || 0));
+          const amt = Number(t.amount || 0);
+          m[t.categoryId] = roundCents((m[t.categoryId] || 0) + amt);
+          if ((t.date || '') >= weekStartIso) {
+            w[t.categoryId] = roundCents((w[t.categoryId] || 0) + amt);
+          }
         }
-        return m;
-      }, [monthTx]);
+        return { spentByCat: m, weekSpentByCat: w };
+      }, [monthTx, weekStartIso]);
 
       const totalLimits = categories.reduce((s, c) => s + Number(c.monthlyLimit || 0), 0);
+      const totalWeeklyLimits = roundCents(
+        categories.reduce((s, c) => s + (Number(c.weeklyLimit) || roundCents((Number(c.monthlyLimit) || 0) / 4.333)), 0)
+      );
 
       return (
         <div className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h1 className="text-xl sm:text-2xl font-semibold">Budget</h1>
-              <p className="text-xs sm:text-sm text-[#5c6660]">Est. take-home: <strong>{fmtUSD(takeHomeMonthly, 0)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits, 0)}/mo</strong></p>
+              <p className="text-xs sm:text-sm text-[#5c6660]">
+                Est. take-home: <strong>{fmtUSD(takeHomeMonthly, 0)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits, 0)}/mo</strong> (~{fmtUSD(totalWeeklyLimits, 0)}/wk)
+              </p>
             </div>
             <button type="button" onClick={onApplySuggestedTemplate} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium self-start">Apply Suggested Budget</button>
           </div>
@@ -1278,15 +1581,21 @@
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {categories.map((c) => {
               const spent = spentByCat[c.id] || 0;
+              const weekSpent = weekSpentByCat[c.id] || 0;
               const effectiveLimit = Number(c.monthlyLimit || 0) + (carryOverUnused ? Number(c.carryoverAmount || 0) : 0);
+              const weeklyLimit = Number(c.weeklyLimit) > 0 ? Number(c.weeklyLimit) : roundCents((Number(c.monthlyLimit) || 0) / 4.333);
               const remaining = roundCents(effectiveLimit - spent);
               const pct = effectiveLimit > 0 ? Math.min(100, Math.round((spent / effectiveLimit) * 100)) : 0;
+              const weekPct = weeklyLimit > 0 ? Math.min(100, Math.round((weekSpent / weeklyLimit) * 100)) : 0;
               const overspent = remaining < 0;
+              const weekOver = weekSpent > weeklyLimit && weeklyLimit > 0;
               return (
                 <div key={c.id} className="card p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <input value={c.name} onChange={(e) => onRenameCategory(c.id, e.target.value)} className="font-medium text-sm bg-transparent border-b border-transparent focus:border-[#5d7a69] focus:outline-none" />
-                    <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <input value={c.name} onChange={(e) => onRenameCategory(c.id, e.target.value)} className="font-medium text-sm bg-transparent border-b border-transparent focus:border-[#5d7a69] focus:outline-none min-w-[110px] flex-1" />
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[11px] text-[#5c6660]">$/wk</span>
+                      <input type="number" min="0" value={weeklyLimit} onChange={(e) => onUpdateWeeklyLimit(c.id, Number(e.target.value) || 0)} className="w-16 rounded-lg border border-[#e4e8e5] px-1.5 py-1 text-xs text-right" />
                       <span className="text-[11px] text-[#5c6660]">$/mo</span>
                       <input type="number" min="0" value={c.monthlyLimit} onChange={(e) => onUpdateLimit(c.id, Number(e.target.value) || 0)} className="w-20 rounded-lg border border-[#e4e8e5] px-2 py-1 text-xs text-right" />
                       <button type="button" onClick={() => onDeleteCategory(c.id)} className="text-xs text-[#5c6660] hover:text-red-600 px-1.5">✕</button>
@@ -1294,8 +1603,12 @@
                   </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className={`h-full ${overspent ? 'bg-red-500' : 'bg-[#5d7a69]'}`} style={{ width: `${pct}%` }} /></div>
                   <div className="flex justify-between text-[11px] text-[#5c6660]">
-                    <span>Spent {fmtUSD(spent, 0)} of {fmtUSD(effectiveLimit, 0)}</span>
+                    <span>Mo: {fmtUSD(spent, 0)} of {fmtUSD(effectiveLimit, 0)}</span>
                     <span className={overspent ? 'text-red-600 font-medium' : 'text-[#5d7a69] font-medium'}>{overspent ? `Over ${fmtUSD(Math.abs(remaining), 0)}` : `${fmtUSD(remaining, 0)} left`}</span>
+                  </div>
+                  <div className="flex justify-between text-[11px] text-[#5c6660] pt-1 border-t border-[#e4e8e5]/70">
+                    <span>7-day pace: {fmtUSD(weekSpent, 0)} of {fmtUSD(weeklyLimit, 0)}/wk</span>
+                    <span className={weekOver ? 'text-red-600 font-medium' : 'text-[#5c6660]'}>{weekPct}% wk</span>
                   </div>
                 </div>
               );
@@ -1669,8 +1982,16 @@
       );
     }
 
-    function SettingsView({ activeAccount, state, onUpdateProfile, onUpdatePrefs, onExportCSV, onExportJSON, onImportJSON, onResetAccount, onOpenSupabaseModal }) {
+    function SettingsView({
+      activeAccount, state, onUpdateProfile, onUpdatePrefs, onExportCSV,
+      onExportProfileBundle, onExportJSON, onImportJSON, onApplyProfileBundle,
+      onNotify, onResetAccount, onOpenSupabaseModal,
+    }) {
       const [testResults, setTestResults] = useState(null);
+      const [importMode, setImportMode] = useState('merge');
+      const [pendingBundle, setPendingBundle] = useState(null);
+      const [bundleError, setBundleError] = useState(null);
+
       const runTaxTests = () => {
         const txSingle = calculateTaxes({ state: 'TX', filingStatus: 'single', dependents: 0, hourlyRate: 25, regularHoursPerWeek: 40, overtimeHoursPerWeek: 0, overtimeMultiplier: 1.5, payFrequency: 'biweekly', preTaxDeductionsMonthly: 0, retirementMonthly: 0, healthInsuranceMonthly: 0 });
         const caSingle = calculateTaxes({ state: 'CA', filingStatus: 'single', dependents: 0, hourlyRate: 45, regularHoursPerWeek: 40, overtimeHoursPerWeek: 0, overtimeMultiplier: 1.5, payFrequency: 'biweekly', preTaxDeductionsMonthly: 0, retirementMonthly: 0, healthInsuranceMonthly: 0 });
@@ -1685,6 +2006,40 @@
           { name: 'SS wage cap ($184,500) & Addl Medicare', pass: high.socialSecurity.annual === 11439 && high.additionalMedicare.annual > 0 },
           { name: 'Fed OT opt-in leaves CA tax unchanged', pass: otA.stateTax.annual === otB.stateTax.annual && otB.federalTax.annual < otA.federalTax.annual },
         ]);
+      };
+
+      const handleBundleFile = (e) => {
+        const input = e.target;
+        const file = input.files?.[0];
+        if (!file) return;
+        setBundleError(null);
+        setPendingBundle(null);
+        if (file.size === 0) {
+          setBundleError('Selected file is empty.');
+          input.value = '';
+          return;
+        }
+        if (file.size > MAX_PROFILE_UPLOAD_BYTES) {
+          setBundleError('File exceeds the 5 MB profile import limit.');
+          input.value = '';
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = JSON.parse(String(reader.result));
+            const res = validateProfileBundleObject(parsed);
+            if (res.error || !res.bundle) {
+              setBundleError(res.error || 'Invalid profile bundle.');
+            } else {
+              setPendingBundle(res.bundle);
+            }
+          } catch {
+            setBundleError('Invalid JSON syntax.');
+          }
+          input.value = '';
+        };
+        reader.readAsText(file);
       };
 
       return (
@@ -1727,6 +2082,48 @@
             {testResults && (
               <div className="p-3 rounded-xl bg-[#f8f9f8] border border-[#e4e8e5] space-y-1 text-xs">
                 {testResults.map((r) => <div key={r.name} className="flex justify-between"><span>{r.name}</span><span className={r.pass ? 'text-[#5d7a69] font-semibold' : 'text-red-600 font-semibold'}>{r.pass ? 'PASS' : 'FAIL'}</span></div>)}
+              </div>
+            )}
+          </div>
+
+          <div className="card p-5 space-y-3">
+            <div>
+              <h2 className="text-base font-semibold">Profile Backup &amp; Restore (JSON)</h2>
+              <p className="text-xs text-[#5c6660]">Portable schema v1 export/import with validation, numeric clamping, and Merge vs. Replace.</p>
+            </div>
+            {bundleError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">{bundleError}</div>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={onExportProfileBundle} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Download Profile JSON</button>
+              <label className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium cursor-pointer">
+                Upload Profile JSON
+                <input type="file" accept="application/json,.json" className="hidden" onChange={handleBundleFile} />
+              </label>
+              <select aria-label="Import mode" value={importMode} onChange={(e) => setImportMode(e.target.value)} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs">
+                <option value="merge">Merge with existing</option>
+                <option value="replace">Replace current profile</option>
+              </select>
+            </div>
+            {pendingBundle && (
+              <div className="p-4 rounded-xl bg-[#f8f9f8] border border-[#e4e8e5] space-y-3">
+                <p className="text-xs font-medium text-[#1f2421]">
+                  Confirm <strong>{importMode}</strong> import ({pendingBundle.profile.state}, {pendingBundle.transactions.length} txns, {pendingBundle.savingsGoals.length} goals, {pendingBundle.debts.length} debts)
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyProfileBundle(pendingBundle, importMode);
+                      setPendingBundle(null);
+                      if (onNotify) onNotify('Profile bundle applied.');
+                    }}
+                    className="btn-sage px-3.5 py-2 rounded-xl text-xs font-medium"
+                  >
+                    Confirm Import
+                  </button>
+                  <button type="button" onClick={() => setPendingBundle(null)} className="px-3.5 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium text-[#5c6660]">Cancel</button>
+                </div>
               </div>
             )}
           </div>
