@@ -70,6 +70,7 @@
     const CHART_COLORS = ['#5d7a69', '#6d8299', '#9c7a6b', '#7f8f7a', '#8c7d65', '#5a6f73', '#a3897b'];
     const PROFILE_BUNDLE_VERSION = 1;
     const MAX_PROFILE_UPLOAD_BYTES = 5 * 1024 * 1024;
+    const WEEKS_PER_MONTH = 4.333;
 
     /* =========================================================================
        0. Safari / iOS-Safe Storage & Error Boundary
@@ -133,10 +134,23 @@
       return Math.round((n + Number.EPSILON) * 100) / 100;
     }
 
-    function clampMoney(val, fallback = 0) {
-      const n = typeof val === 'number' ? val : Number(val);
+    function parseMoneyInput(val, fallback = 0) {
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val)) return fallback;
+        return Math.max(0, Math.min(100000000, roundCents(val)));
+      }
+      const cleaned = String(val ?? '')
+        .replace(/[$€£¥\s]/g, '')
+        .replace(/,/g, '')
+        .trim();
+      if (!cleaned) return fallback;
+      const n = Number(cleaned);
       if (!Number.isFinite(n)) return fallback;
       return Math.max(0, Math.min(100000000, roundCents(n)));
+    }
+
+    function clampMoney(val, fallback = 0) {
+      return parseMoneyInput(val, fallback);
     }
 
     function fmtUSD(amount, decimals = 2) {
@@ -180,6 +194,49 @@
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function DraftMoneyInput({ value, onCommit, className = '', ariaLabel, placeholder }) {
+      const [draft, setDraft] = useState(() => String(value ?? 0));
+
+      useEffect(() => {
+        const currentParsed = parseMoneyInput(draft, NaN);
+        const propVal = parseMoneyInput(value, 0);
+        if (Number.isNaN(currentParsed) || Math.abs(currentParsed - propVal) > 0.0001) {
+          setDraft(String(propVal));
+        }
+      }, [value]);
+
+      const commit = () => {
+        const parsed = parseMoneyInput(draft, 0);
+        setDraft(String(parsed));
+        onCommit(parsed);
+      };
+
+      return (
+        <input
+          type="text"
+          inputMode="decimal"
+          aria-label={ariaLabel}
+          placeholder={placeholder}
+          value={draft}
+          onChange={(e) => {
+            const next = e.target.value;
+            if (/^\d*(\.\d{0,2})?$/.test(next) || next === '') {
+              setDraft(next);
+            }
+          }}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commit();
+              e.currentTarget.blur();
+            }
+          }}
+          className={className}
+        />
+      );
     }
 
     function computeNextPaycheckDate(frequency, anchorIso) {
@@ -274,7 +331,7 @@
         .slice(0, 100)
         .map((c, idx) => {
           const monthlyLimit = clampMoney(c.monthlyLimit);
-          const weeklyLimit = c.weeklyLimit !== undefined ? clampMoney(c.weeklyLimit) : roundCents(monthlyLimit / 4.333);
+          const weeklyLimit = c.weeklyLimit !== undefined ? clampMoney(c.weeklyLimit) : roundCents(monthlyLimit / WEEKS_PER_MONTH);
           return {
             id: typeof c.id === 'string' && c.id ? c.id : uid('cat'),
             name: String(c.name || `Category ${idx + 1}`).slice(0, 80),
@@ -675,7 +732,7 @@
 
       const categories = DEFAULT_CATEGORIES.map((name, idx) => ({
         id: `cat_${accountId}_${idx}`, name, monthlyLimit: limits[name] || 100,
-        weeklyLimit: roundCents((limits[name] || 100) / 4.333), carryoverAmount: idx === 3 ? 35 : 0,
+        weeklyLimit: roundCents((limits[name] || 100) / WEEKS_PER_MONTH), carryoverAmount: idx === 3 ? 35 : 0,
         isSavingsAllocation: name === 'Savings',
       }));
       const byName = (n) => categories.find((c) => c.name === n)?.id || null;
@@ -955,8 +1012,8 @@
       }, [monthTx, categoryMap]);
 
       const totalMonthlyExpenses = useMemo(() => roundCents(monthTx.filter((t) => t.type === 'expense').reduce((s, t) => s + Number(t.amount || 0), 0)), [monthTx]);
-      const totalBudgetLimit = useMemo(() => roundCents(state.categories.reduce((s, c) => s + Number(c.monthlyLimit || 0), 0)), [state.categories]);
-      const savingsAllocationsMonthly = useMemo(() => roundCents(state.categories.filter((c) => c.isSavingsAllocation).reduce((s, c) => s + Number(c.monthlyLimit || 0), 0)), [state.categories]);
+      const totalBudgetLimit = useMemo(() => roundCents(state.categories.reduce((s, c) => s + parseMoneyInput(c.monthlyLimit), 0)), [state.categories]);
+      const savingsAllocationsMonthly = useMemo(() => roundCents(state.categories.filter((c) => c.isSavingsAllocation).reduce((s, c) => s + parseMoneyInput(c.monthlyLimit), 0)), [state.categories]);
       const remainingBudget = roundCents(totalBudgetLimit - totalMonthlyExpenses);
       const discretionaryIncome = roundCents(taxCalc.takeHome.monthly - totalMonthlyExpenses - savingsAllocationsMonthly);
       const totalDebtBalance = useMemo(() => roundCents(state.debts.reduce((s, d) => s + Number(d.balance || 0), 0)), [state.debts]);
@@ -1045,7 +1102,7 @@
         const byId = Object.fromEntries(approved.map((a) => [a.categoryId, a.suggestedLimit]));
         setState((prev) => ({
           ...prev,
-          categories: prev.categories.map((c) => byId[c.id] !== undefined ? { ...c, monthlyLimit: byId[c.id], weeklyLimit: roundCents(byId[c.id] / 4.333) } : c),
+          categories: prev.categories.map((c) => byId[c.id] !== undefined ? { ...c, monthlyLimit: byId[c.id], weeklyLimit: roundCents(byId[c.id] / WEEKS_PER_MONTH) } : c),
         }));
         setPendingIncomeDiff(null);
         notify(`Applied ${approved.length} approved budget adjustment(s).`);
@@ -1133,24 +1190,24 @@
                 <BudgetView
                   categories={state.categories} monthTx={monthTx} takeHomeMonthly={taxCalc.takeHome.monthly} carryOverUnused={state.prefs.carryOverUnused}
                   onAddCategory={(name, monthlyLimit, isSavingsAllocation) => {
-                    const m = roundCents(monthlyLimit);
-                    setState((prev) => ({ ...prev, categories: [...prev.categories, { id: uid('cat'), name, monthlyLimit: m, weeklyLimit: roundCents(m / 4.333), carryoverAmount: 0, isSavingsAllocation: Boolean(isSavingsAllocation) }] }));
-                    notify(`Added category "${name}".`);
+                    const m = parseMoneyInput(monthlyLimit);
+                    setState((prev) => ({ ...prev, categories: [...prev.categories, { id: uid('cat'), name, monthlyLimit: m, weeklyLimit: roundCents(m / WEEKS_PER_MONTH), carryoverAmount: 0, isSavingsAllocation: Boolean(isSavingsAllocation) }] }));
+                    notify(`Added category "${name}" (${fmtUSD(m)}/mo).`);
                   }}
                   onRenameCategory={(id, name) => setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, name } : c)) }))}
                   onUpdateLimit={(id, monthlyLimit) => {
-                    const m = Math.max(0, roundCents(monthlyLimit));
-                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, monthlyLimit: m, weeklyLimit: roundCents(m / 4.333) } : c)) }));
+                    const m = parseMoneyInput(monthlyLimit);
+                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, monthlyLimit: m, weeklyLimit: roundCents(m / WEEKS_PER_MONTH) } : c)) }));
                   }}
                   onUpdateWeeklyLimit={(id, weeklyLimit) => {
-                    const w = Math.max(0, roundCents(weeklyLimit));
-                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, weeklyLimit: w, monthlyLimit: roundCents(w * 4.333) } : c)) }));
+                    const w = parseMoneyInput(weeklyLimit);
+                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, weeklyLimit: w, monthlyLimit: roundCents(w * WEEKS_PER_MONTH) } : c)) }));
                   }}
                   onDeleteCategory={(id) => { setState((prev) => ({ ...prev, categories: prev.categories.filter((c) => c.id !== id) })); notify('Category removed.'); }}
                   onApplySuggestedTemplate={() => {
                     const incomeM = taxCalc.takeHome.monthly || 3600;
                     const weights = { Housing: 0.34, Utilities: 0.05, Transportation: 0.08, Groceries: 0.12, Restaurants: 0.05, Healthcare: 0.03, Insurance: 0.04, 'Debt payments': 0.08, Shopping: 0.04, Entertainment: 0.03, Subscriptions: 0.02, 'Personal care': 0.02, Savings: 0.12, Miscellaneous: 0.03 };
-                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => { const m = roundCents(incomeM * (weights[c.name] || 0.02)); return { ...c, monthlyLimit: m, weeklyLimit: roundCents(m / 4.333) }; }) }));
+                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => { const m = roundCents(incomeM * (weights[c.name] || 0.02)); return { ...c, monthlyLimit: m, weeklyLimit: roundCents(m / WEEKS_PER_MONTH) }; }) }));
                     notify('Applied suggested budget limits based on estimated take-home pay.');
                   }}
                 />
@@ -1534,6 +1591,7 @@
       const [newName, setNewName] = useState('');
       const [newLimit, setNewLimit] = useState('150');
       const [newSavings, setNewSavings] = useState(false);
+      const [formError, setFormError] = useState('');
 
       const weekStartIso = useMemo(() => {
         const d = new Date();
@@ -1556,9 +1614,18 @@
         return { spentByCat: m, weekSpentByCat: w };
       }, [monthTx, weekStartIso]);
 
-      const totalLimits = categories.reduce((s, c) => s + Number(c.monthlyLimit || 0), 0);
-      const totalWeeklyLimits = roundCents(
-        categories.reduce((s, c) => s + (Number(c.weeklyLimit) || roundCents((Number(c.monthlyLimit) || 0) / 4.333)), 0)
+      const totalLimits = useMemo(
+        () => roundCents(categories.reduce((s, c) => s + parseMoneyInput(c.monthlyLimit), 0)),
+        [categories]
+      );
+      const totalWeeklyLimits = useMemo(
+        () => roundCents(
+          categories.reduce(
+            (s, c) => s + (parseMoneyInput(c.weeklyLimit) || roundCents(parseMoneyInput(c.monthlyLimit) / WEEKS_PER_MONTH)),
+            0
+          )
+        ),
+        [categories]
       );
 
       return (
@@ -1567,23 +1634,69 @@
             <div>
               <h1 className="text-xl sm:text-2xl font-semibold">Budget</h1>
               <p className="text-xs sm:text-sm text-[#5c6660]">
-                Est. take-home: <strong>{fmtUSD(takeHomeMonthly, 0)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits, 0)}/mo</strong> (~{fmtUSD(totalWeeklyLimits, 0)}/wk)
+                Est. take-home: <strong>{fmtUSD(takeHomeMonthly)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits)}/mo</strong> (~{fmtUSD(totalWeeklyLimits)}/wk)
               </p>
             </div>
             <button type="button" onClick={onApplySuggestedTemplate} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium self-start">Apply Suggested Budget</button>
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); if (!newName.trim()) return; onAddCategory(newName.trim(), Number(newLimit) || 0, newSavings); setNewName(''); }} className="card p-4 flex flex-wrap gap-2 items-center">
-            <input type="text" required placeholder="Custom category name" value={newName} onChange={(e) => setNewName(e.target.value)} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs flex-1 min-w-[160px]" />
-            <input type="number" min="0" step="10" value={newLimit} onChange={(e) => setNewLimit(e.target.value)} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs w-28" />
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              const trimmedName = newName.trim();
+              if (!trimmedName) {
+                setFormError('Enter a category name.');
+                return;
+              }
+              const raw = newLimit.trim();
+              const parsed = parseMoneyInput(raw, NaN);
+              if (raw === '' || !Number.isFinite(parsed) || parsed < 0) {
+                setFormError('Enter a valid dollar amount (e.g. 123 or 67.89).');
+                return;
+              }
+              setFormError('');
+              onAddCategory(trimmedName, parsed, newSavings);
+              setNewName('');
+              setNewLimit('150');
+            }}
+            className="card p-4 flex flex-wrap gap-2 items-center"
+          >
+            <input
+              type="text"
+              placeholder="Custom category name"
+              value={newName}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                if (formError) setFormError('');
+              }}
+              className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs flex-1 min-w-[160px]"
+            />
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Monthly budget limit"
+              placeholder="Monthly limit (e.g. 123 or 67.89)"
+              value={newLimit}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (/^\d*(\.\d{0,2})?$/.test(next) || next === '') {
+                  setNewLimit(next);
+                  if (formError) setFormError('');
+                }
+              }}
+              className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs w-36"
+            />
             <label className="inline-flex items-center gap-1.5 text-xs text-[#5c6660]"><input type="checkbox" checked={newSavings} onChange={(e) => setNewSavings(e.target.checked)} className="accent-[#5d7a69]" />Savings allocation</label>
             <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Add Category</button>
+            {formError && <p className="w-full text-xs text-red-600">{formError}</p>}
           </form>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {categories.map((c) => {
               const spent = spentByCat[c.id] || 0;
               const weekSpent = weekSpentByCat[c.id] || 0;
-              const effectiveLimit = Number(c.monthlyLimit || 0) + (carryOverUnused ? Number(c.carryoverAmount || 0) : 0);
-              const weeklyLimit = Number(c.weeklyLimit) > 0 ? Number(c.weeklyLimit) : roundCents((Number(c.monthlyLimit) || 0) / 4.333);
+              const monthlyLimit = parseMoneyInput(c.monthlyLimit);
+              const effectiveLimit = roundCents(monthlyLimit + (carryOverUnused ? parseMoneyInput(c.carryoverAmount) : 0));
+              const weeklyLimit = parseMoneyInput(c.weeklyLimit) > 0 ? parseMoneyInput(c.weeklyLimit) : roundCents(monthlyLimit / WEEKS_PER_MONTH);
               const remaining = roundCents(effectiveLimit - spent);
               const pct = effectiveLimit > 0 ? Math.min(100, Math.round((spent / effectiveLimit) * 100)) : 0;
               const weekPct = weeklyLimit > 0 ? Math.min(100, Math.round((weekSpent / weeklyLimit) * 100)) : 0;
@@ -1595,19 +1708,29 @@
                     <input value={c.name} onChange={(e) => onRenameCategory(c.id, e.target.value)} className="font-medium text-sm bg-transparent border-b border-transparent focus:border-[#5d7a69] focus:outline-none min-w-[110px] flex-1" />
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="text-[11px] text-[#5c6660]">$/wk</span>
-                      <input type="number" min="0" value={weeklyLimit} onChange={(e) => onUpdateWeeklyLimit(c.id, Number(e.target.value) || 0)} className="w-16 rounded-lg border border-[#e4e8e5] px-1.5 py-1 text-xs text-right" />
+                      <DraftMoneyInput
+                        value={weeklyLimit}
+                        ariaLabel={`${c.name} weekly limit`}
+                        onCommit={(val) => onUpdateWeeklyLimit(c.id, val)}
+                        className="w-20 rounded-lg border border-[#e4e8e5] px-1.5 py-1 text-xs text-right"
+                      />
                       <span className="text-[11px] text-[#5c6660]">$/mo</span>
-                      <input type="number" min="0" value={c.monthlyLimit} onChange={(e) => onUpdateLimit(c.id, Number(e.target.value) || 0)} className="w-20 rounded-lg border border-[#e4e8e5] px-2 py-1 text-xs text-right" />
+                      <DraftMoneyInput
+                        value={monthlyLimit}
+                        ariaLabel={`${c.name} monthly limit`}
+                        onCommit={(val) => onUpdateLimit(c.id, val)}
+                        className="w-24 rounded-lg border border-[#e4e8e5] px-2 py-1 text-xs text-right"
+                      />
                       <button type="button" onClick={() => onDeleteCategory(c.id)} className="text-xs text-[#5c6660] hover:text-red-600 px-1.5">✕</button>
                     </div>
                   </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className={`h-full ${overspent ? 'bg-red-500' : 'bg-[#5d7a69]'}`} style={{ width: `${pct}%` }} /></div>
                   <div className="flex justify-between text-[11px] text-[#5c6660]">
-                    <span>Mo: {fmtUSD(spent, 0)} of {fmtUSD(effectiveLimit, 0)}</span>
-                    <span className={overspent ? 'text-red-600 font-medium' : 'text-[#5d7a69] font-medium'}>{overspent ? `Over ${fmtUSD(Math.abs(remaining), 0)}` : `${fmtUSD(remaining, 0)} left`}</span>
+                    <span>Mo: {fmtUSD(spent)} of {fmtUSD(effectiveLimit)}</span>
+                    <span className={overspent ? 'text-red-600 font-medium' : 'text-[#5d7a69] font-medium'}>{overspent ? `Over ${fmtUSD(Math.abs(remaining))}` : `${fmtUSD(remaining)} left`}</span>
                   </div>
                   <div className="flex justify-between text-[11px] text-[#5c6660] pt-1 border-t border-[#e4e8e5]/70">
-                    <span>7-day pace: {fmtUSD(weekSpent, 0)} of {fmtUSD(weeklyLimit, 0)}/wk</span>
+                    <span>7-day pace: {fmtUSD(weekSpent)} of {fmtUSD(weeklyLimit)}/wk</span>
                     <span className={weekOver ? 'text-red-600 font-medium' : 'text-[#5c6660]'}>{weekPct}% wk</span>
                   </div>
                 </div>
@@ -1642,9 +1765,9 @@
 
       const submitTx = (e) => {
         e.preventDefault();
-        const amt = Number(form.amount);
+        const amt = parseMoneyInput(form.amount);
         if (!form.description.trim() || !(amt > 0)) return;
-        const payload = { ...form, amount: roundCents(amt), categoryId: form.type === 'income' ? null : (form.categoryId || null) };
+        const payload = { ...form, amount: amt, categoryId: form.type === 'income' ? null : (form.categoryId || null) };
         if (editingId) { onEditTx({ ...payload, id: editingId }); setEditingId(null); } else { onAddTx(payload); }
         setForm((p) => ({ ...p, description: '', amount: '' }));
       };
@@ -1666,7 +1789,7 @@
           <form onSubmit={submitTx} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
             <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="text" required placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <input type="number" required min="0.01" step="0.01" placeholder="Amount ($)" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+            <input type="number" required min="0.01" step="0.01" inputMode="decimal" placeholder="Amount ($)" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs"><option value="expense">Expense</option><option value="income">Income</option></select>
             <div className="flex gap-1.5">
               {form.type === 'expense' && (
@@ -1717,9 +1840,9 @@
 
           <div className="card p-4 space-y-3">
             <h2 className="text-sm font-semibold">Recurring Templates</h2>
-            <form onSubmit={(e) => { e.preventDefault(); if (!recForm.description.trim() || !(Number(recForm.amount) > 0)) return; onAddRecurring({ ...recForm, amount: roundCents(recForm.amount) }); setRecForm((p) => ({ ...p, description: '', amount: '' })); }} className="flex flex-wrap gap-2">
+            <form onSubmit={(e) => { e.preventDefault(); const amt = parseMoneyInput(recForm.amount); if (!recForm.description.trim() || !(amt > 0)) return; onAddRecurring({ ...recForm, amount: amt }); setRecForm((p) => ({ ...p, description: '', amount: '' })); }} className="flex flex-wrap gap-2">
               <input type="text" required placeholder="Recurring bill / pay" value={recForm.description} onChange={(e) => setRecForm({ ...recForm, description: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1 min-w-[160px]" />
-              <input type="number" required min="1" step="0.01" placeholder="Amount" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs w-28" />
+              <input type="number" required min="0.01" step="0.01" inputMode="decimal" placeholder="Amount" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs w-28" />
               <select value={recForm.frequency} onChange={(e) => setRecForm({ ...recForm, frequency: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs"><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="annually">Annually</option></select>
               <button type="submit" className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Add Recurring</button>
             </form>
@@ -1784,10 +1907,10 @@
               </button>
             )}
           </div>
-          <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim()) return; onAddGoal({ name: form.name.trim(), targetAmount: Math.max(1, roundCents(form.targetAmount)), currentAmount: Math.max(0, roundCents(form.currentAmount)), targetDate: form.targetDate, contributionFrequency: form.contributionFrequency, contributionAmount: Math.max(0, roundCents(form.contributionAmount)) }); setForm((p) => ({ ...p, name: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+          <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim()) return; onAddGoal({ name: form.name.trim(), targetAmount: Math.max(1, parseMoneyInput(form.targetAmount, 100)), currentAmount: parseMoneyInput(form.currentAmount), targetDate: form.targetDate, contributionFrequency: form.contributionFrequency, contributionAmount: parseMoneyInput(form.contributionAmount) }); setForm((p) => ({ ...p, name: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
             <input type="text" required placeholder="Goal name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <input type="number" min="1" step="0.01" placeholder="Target ($)" value={form.targetAmount} onChange={(e) => setForm({ ...form, targetAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
-            <input type="number" min="0" step="0.01" placeholder="Starting ($)" value={form.currentAmount} onChange={(e) => setForm({ ...form, currentAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+            <input type="number" min="1" step="0.01" inputMode="decimal" placeholder="Target ($)" value={form.targetAmount} onChange={(e) => setForm({ ...form, targetAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+            <input type="number" min="0" step="0.01" inputMode="decimal" placeholder="Starting ($)" value={form.currentAmount} onChange={(e) => setForm({ ...form, currentAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="date" value={form.targetDate} onChange={(e) => setForm({ ...form, targetDate: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Create Goal</button>
           </form>
@@ -1805,8 +1928,8 @@
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className="h-full bg-[#5d7a69]" style={{ width: `${pct}%` }} /></div>
                   <p className="text-[11px] text-[#5c6660]">Remaining: <strong>{fmtUSD(remaining)}</strong> · Target: {g.targetDate || 'Open'} · {(g.contributions || []).length} contributions</p>
                   <div className="flex gap-2">
-                    <input type="number" min="1" step="0.01" placeholder="Contribution $" value={contribInputs[g.id] || ''} onChange={(e) => setContribInputs((p) => ({ ...p, [g.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
-                    <button type="button" onClick={() => { const amt = Number(contribInputs[g.id]); if (!(amt > 0)) return; onContribute(g.id, amt); setContribInputs((p) => ({ ...p, [g.id]: '' })); }} className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Contribute</button>
+                    <input type="number" min="0.01" step="0.01" inputMode="decimal" placeholder="Contribution $" value={contribInputs[g.id] || ''} onChange={(e) => setContribInputs((p) => ({ ...p, [g.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
+                    <button type="button" onClick={() => { const amt = parseMoneyInput(contribInputs[g.id]); if (!(amt > 0)) return; onContribute(g.id, amt); setContribInputs((p) => ({ ...p, [g.id]: '' })); }} className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Contribute</button>
                   </div>
                 </div>
               );
@@ -1869,7 +1992,7 @@
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div><h1 className="text-xl sm:text-2xl font-semibold">Debt Payoff Planner</h1><p className="text-xs sm:text-sm text-[#5c6660]">Compare Avalanche (highest APR) vs. Snowball (smallest balance).</p></div>
             <div className="flex flex-wrap items-center gap-2">
-              <label className="text-xs text-[#5c6660] flex items-center gap-2">Extra monthly payment ($)<input type="number" min="0" step="25" value={extraMonthly} onChange={(e) => setExtraMonthly(Number(e.target.value) || 0)} className="w-24 rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" /></label>
+              <label className="text-xs text-[#5c6660] flex items-center gap-2">Extra monthly payment ($)<input type="number" min="0" step="0.01" inputMode="decimal" value={extraMonthly} onChange={(e) => setExtraMonthly(parseMoneyInput(e.target.value))} className="w-24 rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" /></label>
               {debts.length > 0 && (
                 <button
                   type="button"
@@ -1886,10 +2009,10 @@
             <div className="card p-5"><h2 className="font-semibold text-sm">Debt Snowball (Smallest Balance First)</h2><p className="text-xs text-[#5c6660]">Builds early wins by clearing small balances first.</p><p className="text-xl font-semibold mt-2">{snowball.months} months · {fmtUSD(snowball.totalInterest)} interest</p><p className="text-[11px] text-[#5c6660] mt-1">Order: {snowball.order.join(' → ') || 'None'}</p></div>
           </div>
           <div className="card p-5"><h2 className="text-sm font-semibold mb-3">Avalanche vs. Snowball Chart</h2><GroupedComparisonCanvas avalanche={avalanche} snowball={snowball} /></div>
-          <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim() || !(Number(form.balance) > 0)) return; onAddDebt({ ...form, balance: roundCents(form.balance), apr: Number(form.apr) || 0, minPayment: roundCents(form.minPayment), dueDay: Number(form.dueDay) || 1 }); setForm((p) => ({ ...p, name: '', balance: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+          <form onSubmit={(e) => { e.preventDefault(); const bal = parseMoneyInput(form.balance); if (!form.name.trim() || !(bal > 0)) return; onAddDebt({ ...form, balance: bal, apr: Number(form.apr) || 0, minPayment: parseMoneyInput(form.minPayment), dueDay: Number(form.dueDay) || 1 }); setForm((p) => ({ ...p, name: '', balance: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
             <input type="text" required placeholder="Account name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs"><option value="credit_card">Credit Card</option><option value="student_loan">Student Loan</option><option value="auto_loan">Auto Loan</option><option value="personal_loan">Personal Loan</option><option value="other">Other</option></select>
-            <input type="number" required min="1" step="0.01" placeholder="Balance ($)" value={form.balance} onChange={(e) => setForm({ ...form, balance: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+            <input type="number" required min="0.01" step="0.01" inputMode="decimal" placeholder="Balance ($)" value={form.balance} onChange={(e) => setForm({ ...form, balance: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="number" min="0" step="0.1" placeholder="APR %" value={form.apr} onChange={(e) => setForm({ ...form, apr: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Add Debt</button>
           </form>
@@ -1899,8 +2022,8 @@
                 <div className="flex justify-between items-start"><div><h3 className="font-semibold text-sm">{d.name}</h3><p className="text-xs text-[#5c6660]">{d.apr}% APR · Min {fmtUSD(d.minPayment)}/mo · Due day {d.dueDay}</p></div><button type="button" onClick={() => onDeleteDebt(d.id)} className="text-xs text-[#5c6660] hover:text-red-600">Remove</button></div>
                 <p className="text-lg font-semibold">{fmtUSD(d.balance)}</p>
                 <div className="flex gap-2">
-                  <input type="number" min="1" step="0.01" placeholder="Payment $" value={payInputs[d.id] || ''} onChange={(e) => setPayInputs((p) => ({ ...p, [d.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
-                  <button type="button" onClick={() => { const amt = Number(payInputs[d.id]); if (!(amt > 0)) return; onRecordPayment(d.id, amt); setPayInputs((p) => ({ ...p, [d.id]: '' })); }} className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Pay</button>
+                  <input type="number" min="0.01" step="0.01" inputMode="decimal" placeholder="Payment $" value={payInputs[d.id] || ''} onChange={(e) => setPayInputs((p) => ({ ...p, [d.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
+                  <button type="button" onClick={() => { const amt = parseMoneyInput(payInputs[d.id]); if (!(amt > 0)) return; onRecordPayment(d.id, amt); setPayInputs((p) => ({ ...p, [d.id]: '' })); }} className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Pay</button>
                 </div>
               </div>
             ))}
@@ -1947,7 +2070,7 @@
           const id = t.categoryId || 'misc';
           m[id] = roundCents((m[id] || 0) + Number(t.amount || 0));
         }
-        return categories.map((c) => ({ name: c.name, spent: m[c.id] || 0, limit: Number(c.monthlyLimit || 0) })).filter((r) => r.spent > 0 || r.limit > 0).sort((a, b) => b.spent - a.spent);
+        return categories.map((c) => ({ name: c.name, spent: m[c.id] || 0, limit: parseMoneyInput(c.monthlyLimit) })).filter((r) => r.spent > 0 || r.limit > 0).sort((a, b) => b.spent - a.spent);
       }, [scoped, categories]);
 
       return (
