@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -41,6 +40,12 @@
     }
     .btn-sage:hover { opacity: 0.94; }
     .btn-sage:active { transform: scale(0.99); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
     @media print {
       .no-print { display: none !important; }
       body { background: #ffffff !important; }
@@ -895,6 +900,7 @@
                   onAddTx={(tx) => { setState((prev) => ({ ...prev, transactions: [{ ...tx, id: uid('tx') }, ...prev.transactions] })); notify('Transaction added.'); }}
                   onEditTx={(tx) => { setState((prev) => ({ ...prev, transactions: prev.transactions.map((item) => (item.id === tx.id ? tx : item)) })); notify('Transaction updated.'); }}
                   onDeleteTx={(id) => { setState((prev) => ({ ...prev, transactions: prev.transactions.filter((t) => t.id !== id) })); notify('Transaction deleted.'); }}
+                  onClearAllTx={() => { setState((prev) => ({ ...prev, transactions: [] })); notify('All transactions cleared for active local account.'); }}
                   onAddRecurring={(rec) => { setState((prev) => ({ ...prev, recurring: [{ ...rec, id: uid('rec'), active: true }, ...prev.recurring] })); notify('Recurring item added.'); }}
                   onPostRecurring={(rec) => {
                     setState((prev) => ({ ...prev, transactions: [{ id: uid('tx'), date: new Date().toISOString().slice(0, 10), description: `${rec.description} (recurring)`, amount: rec.amount, type: rec.type, categoryId: rec.categoryId, isRecurring: true }, ...prev.transactions] }));
@@ -911,6 +917,7 @@
                     notify('Contribution added.');
                   }}
                   onDeleteGoal={(id) => { setState((prev) => ({ ...prev, savingsGoals: prev.savingsGoals.filter((g) => g.id !== id) })); notify('Savings goal and linked contributions deleted.'); }}
+                  onClearAllGoals={() => { setState((prev) => ({ ...prev, savingsGoals: [] })); notify('All savings goals and linked contributions cleared.'); }}
                 />
               )}
               {activeTab === 'debt' && (
@@ -919,6 +926,7 @@
                   onAddDebt={(d) => { setState((prev) => ({ ...prev, debts: [{ ...d, id: uid('debt') }, ...prev.debts] })); notify('Debt account added.'); }}
                   onRecordPayment={(id, amount) => { setState((prev) => ({ ...prev, debts: prev.debts.map((d) => (d.id === id ? { ...d, balance: Math.max(0, roundCents(Number(d.balance) - Number(amount))) } : d)) })); notify('Payment recorded.'); }}
                   onDeleteDebt={(id) => { setState((prev) => ({ ...prev, debts: prev.debts.filter((d) => d.id !== id) })); notify('Debt account removed.'); }}
+                  onClearAllDebts={() => { setState((prev) => ({ ...prev, debts: [] })); notify('All debt accounts cleared for active local account.'); }}
                 />
               )}
               {activeTab === 'reports' && (
@@ -939,12 +947,26 @@
             </main>
           </div>
 
-          <nav className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-[#e4e8e5] grid grid-cols-4 gap-1 px-2 py-1.5">
-            {NAV_ITEMS.slice(0, 4).map((item) => (
-              <button key={item.id} type="button" onClick={() => setActiveTab(item.id)} className={`py-2 rounded-xl text-xs font-medium ${activeTab === item.id ? 'bg-[#eef3f0] text-[#5d7a69]' : 'text-[#5c6660]'}`}>
-                {item.short}
-              </button>
-            ))}
+          <nav aria-label="Mobile sections" className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-[#e4e8e5]">
+            <div className="relative flex items-center">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-3 py-2 w-full pr-10">
+                {NAV_ITEMS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${
+                      activeTab === item.id ? 'bg-[#eef3f0] text-[#5d7a69]' : 'text-[#5c6660] hover:bg-[#f8f9f8]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div aria-hidden="true" className="pointer-events-none absolute right-0 inset-y-0 w-10 bg-gradient-to-l from-white via-white/80 to-transparent flex items-center justify-end pr-2 text-[11px] text-[#5c6660]">
+                ›
+              </div>
+            </div>
           </nav>
 
           {showCreateAccount && (
@@ -1271,19 +1293,7 @@
                     </div>
                   </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className={`h-full ${overspent ? 'bg-red-500' : 'bg-[#5d7a69]'}`} style={{ width: `${pct}%` }} /></div>
-                  <div className="flex justify-between text-[11px] text-[#5c6660]">
-                    <span>Spent {fmtUSD(spent)} · Weekly cap {fmtUSD(c.weeklyLimit, 0)}</span>
-                    <span className={overspent ? 'text-red-600 font-semibold' : 'text-[#5d7a69] font-medium'}>{overspent ? `Over by ${fmtUSD(Math.abs(remaining))}` : `${fmtUSD(remaining)} left`}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      );
-    }
-
-    function TransactionsView({ transactions, recurring, categories, categoryMap, onAddTx, onEditTx, onDeleteTx, onAddRecurring, onPostRecurring }) {
+    function TransactionsView({ transactions, recurring, categories, categoryMap, onAddTx, onEditTx, onDeleteTx, onClearAllTx, onAddRecurring, onPostRecurring }) {
       const [search, setSearch] = useState('');
       const [typeFilter, setTypeFilter] = useState('all');
       const [catFilter, setCatFilter] = useState('all');
@@ -1292,6 +1302,7 @@
       const [form, setForm] = useState({ date: new Date().toISOString().slice(0, 10), description: '', amount: '', type: 'expense', categoryId: categories[0]?.id || '', isRecurring: false });
       const [editingId, setEditingId] = useState(null);
       const [recForm, setRecForm] = useState({ description: '', amount: '', type: 'expense', categoryId: categories[0]?.id || '', frequency: 'monthly', nextDate: new Date().toISOString().slice(0, 10) });
+      const [clearStep, setClearStep] = useState(0);
 
       const filtered = useMemo(() => transactions.filter((t) => {
         if (typeFilter !== 'all' && t.type !== typeFilter) return false;
@@ -1315,7 +1326,18 @@
 
       return (
         <div className="space-y-5">
-          <h1 className="text-xl sm:text-2xl font-semibold">Transactions</h1>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold">Transactions</h1>
+            {transactions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setClearStep(1)}
+                className="self-start sm:self-auto px-3 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50"
+              >
+                Clear All ({transactions.length})
+              </button>
+            )}
+          </div>
           <form onSubmit={submitTx} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
             <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="text" required placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
@@ -1385,19 +1407,58 @@
               ))}
             </div>
           </div>
+
+          {clearStep > 0 && (
+            <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4">
+              <div className="card max-w-md w-full p-6 space-y-4">
+                <h3 className="text-base font-semibold">
+                  {clearStep === 1 ? 'Clear all transactions?' : 'Final confirmation: clear all transactions'}
+                </h3>
+                <p className="text-xs text-[#5c6660]">
+                  {clearStep === 1
+                    ? `This will remove all ${transactions.length} recorded transactions for the active local account. Recurring templates remain intact.`
+                    : `This action is irreversible and permanently deletes all ${transactions.length} transactions from local browser storage.`}
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setClearStep(0)} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Cancel</button>
+                  {clearStep === 1 ? (
+                    <button type="button" onClick={() => setClearStep(2)} className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-medium">Continue</button>
+                  ) : (
+                    <button type="button" onClick={() => { onClearAllTx(); setClearStep(0); }} className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-medium">Clear All Transactions</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
 
-    function SavingsView({ goals, onAddGoal, onContribute, onDeleteGoal }) {
+    function SavingsView({ goals, onAddGoal, onContribute, onDeleteGoal, onClearAllGoals }) {
       const [form, setForm] = useState({ name: '', targetAmount: '5000', currentAmount: '0', targetDate: '2027-12-01', contributionFrequency: 'monthly', contributionAmount: '250' });
       const [contribInputs, setContribInputs] = useState({});
       const [pendingDelete, setPendingDelete] = useState(null);
       const [deleteStep, setDeleteStep] = useState(1);
+      const [clearStep, setClearStep] = useState(0);
+      const totalContributionsCount = useMemo(
+        () => goals.reduce((sum, g) => sum + ((g.contributions && g.contributions.length) || 0), 0),
+        [goals]
+      );
 
       return (
         <div className="space-y-5">
-          <h1 className="text-xl sm:text-2xl font-semibold">Savings Goals</h1>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold">Savings Goals</h1>
+            {goals.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setClearStep(1)}
+                className="self-start sm:self-auto px-3 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50"
+              >
+                Clear All ({goals.length})
+              </button>
+            )}
+          </div>
           <form onSubmit={(e) => { e.preventDefault(); if (!form.name.trim()) return; onAddGoal({ name: form.name.trim(), targetAmount: Math.max(1, roundCents(form.targetAmount)), currentAmount: Math.max(0, roundCents(form.currentAmount)), targetDate: form.targetDate, contributionFrequency: form.contributionFrequency, contributionAmount: Math.max(0, roundCents(form.contributionAmount)) }); setForm((p) => ({ ...p, name: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
             <input type="text" required placeholder="Goal name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="number" min="1" step="0.01" placeholder="Target ($)" value={form.targetAmount} onChange={(e) => setForm({ ...form, targetAmount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
@@ -1443,14 +1504,38 @@
               </div>
             </div>
           )}
+
+          {clearStep > 0 && (
+            <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4">
+              <div className="card max-w-md w-full p-6 space-y-4">
+                <h3 className="text-base font-semibold">
+                  {clearStep === 1 ? 'Clear all savings goals?' : 'Final confirmation: clear all savings goals'}
+                </h3>
+                <p className="text-xs text-[#5c6660]">
+                  {clearStep === 1
+                    ? `This will delete all ${goals.length} savings goals and ${totalContributionsCount} linked contribution entries for the active local account.`
+                    : `This action is irreversible and permanently deletes all ${goals.length} savings goals and their contribution history.`}
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setClearStep(0)} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Cancel</button>
+                  {clearStep === 1 ? (
+                    <button type="button" onClick={() => setClearStep(2)} className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-medium">Continue</button>
+                  ) : (
+                    <button type="button" onClick={() => { onClearAllGoals(); setClearStep(0); }} className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-medium">Clear All Goals</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
 
-    function DebtView({ debts, onAddDebt, onRecordPayment, onDeleteDebt }) {
+    function DebtView({ debts, onAddDebt, onRecordPayment, onDeleteDebt, onClearAllDebts }) {
       const [extraMonthly, setExtraMonthly] = useState(150);
       const [form, setForm] = useState({ name: '', type: 'credit_card', balance: '', apr: '18.9', minPayment: '50', dueDay: 15 });
       const [payInputs, setPayInputs] = useState({});
+      const [clearStep, setClearStep] = useState(0);
       const avalanche = useMemo(() => simulateDebtStrategy(debts, extraMonthly, 'avalanche'), [debts, extraMonthly]);
       const snowball = useMemo(() => simulateDebtStrategy(debts, extraMonthly, 'snowball'), [debts, extraMonthly]);
 
@@ -1458,7 +1543,18 @@
         <div className="space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div><h1 className="text-xl sm:text-2xl font-semibold">Debt Payoff Planner</h1><p className="text-xs sm:text-sm text-[#5c6660]">Compare Avalanche (highest APR) vs. Snowball (smallest balance).</p></div>
-            <label className="text-xs text-[#5c6660] flex items-center gap-2">Extra monthly payment ($)<input type="number" min="0" step="25" value={extraMonthly} onChange={(e) => setExtraMonthly(Number(e.target.value) || 0)} className="w-24 rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" /></label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-xs text-[#5c6660] flex items-center gap-2">Extra monthly payment ($)<input type="number" min="0" step="25" value={extraMonthly} onChange={(e) => setExtraMonthly(Number(e.target.value) || 0)} className="w-24 rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" /></label>
+              {debts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setClearStep(1)}
+                  className="px-3 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50"
+                >
+                  Clear All ({debts.length})
+                </button>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="card p-5 border-l-4 border-l-[#5d7a69]"><h2 className="font-semibold text-sm">Debt Avalanche (Highest APR First)</h2><p className="text-xs text-[#5c6660]">Minimizes total interest paid.</p><p className="text-xl font-semibold mt-2">{avalanche.months} months · {fmtUSD(avalanche.totalInterest)} interest</p><p className="text-[11px] text-[#5c6660] mt-1">Order: {avalanche.order.join(' → ') || 'None'}</p></div>
@@ -1484,6 +1580,29 @@
               </div>
             ))}
           </div>
+
+          {clearStep > 0 && (
+            <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4">
+              <div className="card max-w-md w-full p-6 space-y-4">
+                <h3 className="text-base font-semibold">
+                  {clearStep === 1 ? 'Clear all debt accounts?' : 'Final confirmation: clear all debts'}
+                </h3>
+                <p className="text-xs text-[#5c6660]">
+                  {clearStep === 1
+                    ? `This will remove all ${debts.length} debt accounts for the active local account.`
+                    : `This action is irreversible and permanently deletes all ${debts.length} debt accounts from local browser storage.`}
+                </p>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setClearStep(0)} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Cancel</button>
+                  {clearStep === 1 ? (
+                    <button type="button" onClick={() => setClearStep(2)} className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-medium">Continue</button>
+                  ) : (
+                    <button type="button" onClick={() => { onClearAllDebts(); setClearStep(0); }} className="px-4 py-2 rounded-xl bg-red-700 text-white text-xs font-medium">Clear All Debts</button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       );
     }
