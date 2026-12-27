@@ -137,9 +137,76 @@
 
     const DEMO_ACCOUNTS = [
       { id: 'demo_ca', label: 'CA W-2 Sample ($1,104.40/wk)', email: 'ca.demo@paywise.local' },
-      { id: 'demo_tx', label: 'TX Sample', email: 'tx.demo@paywise.local' },
+      { id: 'demo_tx', label: 'TX Sample ($1,175.00/wk)', email: 'tx.demo@paywise.local' },
       { id: 'demo_blank', label: 'Blank Start', email: 'blank@paywise.local' },
     ];
+
+    // Config-driven budget templates (weights sum to 1.00). Limits are derived dynamically from active monthly income.
+    const BUDGET_TEMPLATES = {
+      balanced: {
+        id: 'balanced',
+        label: 'Balanced 14-Category',
+        description: 'Evenly proportioned everyday plan with dedicated savings allocation.',
+        categories: [
+          { name: 'Housing', weight: 0.30, isSavingsAllocation: false },
+          { name: 'Utilities', weight: 0.05, isSavingsAllocation: false },
+          { name: 'Transportation', weight: 0.08, isSavingsAllocation: false },
+          { name: 'Groceries', weight: 0.12, isSavingsAllocation: false },
+          { name: 'Restaurants', weight: 0.05, isSavingsAllocation: false },
+          { name: 'Healthcare', weight: 0.03, isSavingsAllocation: false },
+          { name: 'Insurance', weight: 0.04, isSavingsAllocation: false },
+          { name: 'Debt payments', weight: 0.07, isSavingsAllocation: false },
+          { name: 'Shopping', weight: 0.04, isSavingsAllocation: false },
+          { name: 'Entertainment', weight: 0.03, isSavingsAllocation: false },
+          { name: 'Subscriptions', weight: 0.02, isSavingsAllocation: false },
+          { name: 'Personal care', weight: 0.02, isSavingsAllocation: false },
+          { name: 'Savings', weight: 0.12, isSavingsAllocation: true },
+          { name: 'Miscellaneous', weight: 0.03, isSavingsAllocation: false },
+        ],
+      },
+      lean_debt: {
+        id: 'lean_debt',
+        label: 'Debt-Payoff Focus',
+        description: 'Trims discretionary lines to boost debt payments and emergency savings.',
+        categories: [
+          { name: 'Housing', weight: 0.28, isSavingsAllocation: false },
+          { name: 'Utilities', weight: 0.05, isSavingsAllocation: false },
+          { name: 'Transportation', weight: 0.07, isSavingsAllocation: false },
+          { name: 'Groceries', weight: 0.11, isSavingsAllocation: false },
+          { name: 'Restaurants', weight: 0.02, isSavingsAllocation: false },
+          { name: 'Healthcare', weight: 0.03, isSavingsAllocation: false },
+          { name: 'Insurance', weight: 0.04, isSavingsAllocation: false },
+          { name: 'Debt payments', weight: 0.17, isSavingsAllocation: false },
+          { name: 'Shopping', weight: 0.02, isSavingsAllocation: false },
+          { name: 'Entertainment', weight: 0.01, isSavingsAllocation: false },
+          { name: 'Subscriptions', weight: 0.01, isSavingsAllocation: false },
+          { name: 'Personal care', weight: 0.02, isSavingsAllocation: false },
+          { name: 'Savings', weight: 0.15, isSavingsAllocation: true },
+          { name: 'Miscellaneous', weight: 0.02, isSavingsAllocation: false },
+        ],
+      },
+      high_savings: {
+        id: 'high_savings',
+        label: 'High-Savings 25%',
+        description: 'Prioritizes long-term savings goals while keeping fixed essentials intact.',
+        categories: [
+          { name: 'Housing', weight: 0.27, isSavingsAllocation: false },
+          { name: 'Utilities', weight: 0.04, isSavingsAllocation: false },
+          { name: 'Transportation', weight: 0.07, isSavingsAllocation: false },
+          { name: 'Groceries', weight: 0.11, isSavingsAllocation: false },
+          { name: 'Restaurants', weight: 0.03, isSavingsAllocation: false },
+          { name: 'Healthcare', weight: 0.03, isSavingsAllocation: false },
+          { name: 'Insurance', weight: 0.04, isSavingsAllocation: false },
+          { name: 'Debt payments', weight: 0.06, isSavingsAllocation: false },
+          { name: 'Shopping', weight: 0.03, isSavingsAllocation: false },
+          { name: 'Entertainment', weight: 0.02, isSavingsAllocation: false },
+          { name: 'Subscriptions', weight: 0.01, isSavingsAllocation: false },
+          { name: 'Personal care', weight: 0.02, isSavingsAllocation: false },
+          { name: 'Savings', weight: 0.25, isSavingsAllocation: true },
+          { name: 'Miscellaneous', weight: 0.02, isSavingsAllocation: false },
+        ],
+      },
+    };
 
     const FEDERAL_TAX_2026 = {
       standardDeduction: { single: 16100, married_jointly: 32200, head_of_household: 24150 },
@@ -378,6 +445,7 @@
         takeHome: toPeriodsFromAnnual(netAnnual),
         explanations: [
           `${stateCode} 2026 model uses standard deductions, FICA ($184,500 SS cap), and ${stateCode === 'CA' ? 'CA FTB + 1.3% SDI' : 'no state tax'}.`,
+          'Pre-tax deductions, 401(k)/retirement, and health premiums reduce taxable wages before federal/CA income brackets.',
           'Only used as your primary income when you explicitly switch from Weekly Post-Tax Income to Estimated Taxes.',
         ],
       };
@@ -472,44 +540,35 @@
         });
     }
 
-    function buildDefaultCategories() {
-      const defs = [
-        ['Housing', 1600, false],
-        ['Utilities', 240, false],
-        ['Transportation', 380, false],
-        ['Groceries', 560, false],
-        ['Restaurants', 240, false],
-        ['Healthcare', 140, false],
-        ['Insurance', 190, false],
-        ['Debt payments', 380, false],
-        ['Shopping', 190, false],
-        ['Entertainment', 140, false],
-        ['Subscriptions', 95, false],
-        ['Personal care', 95, false],
-        ['Savings', 570, true],
-        ['Miscellaneous', 140, false],
-      ];
-      return defs.map(([name, monthlyLimit, isSavingsAllocation], idx) => ({
-        id: `cat_${idx + 1}`,
-        name,
-        monthlyLimit,
-        weeklyLimit: roundCents(monthlyLimit / WEEKS_PER_MONTH),
-        carryoverAmount: 0,
-        isSavingsAllocation,
-      }));
+    function buildCategoriesFromTemplate(templateId, monthlyIncome, existingCarryovers = {}) {
+      const tpl = BUDGET_TEMPLATES[templateId] || BUDGET_TEMPLATES.balanced;
+      const base = Math.max(0, Number(monthlyIncome) || 0);
+      return tpl.categories.map((item, idx) => {
+        const monthlyLimit = roundCents(base * item.weight);
+        return {
+          id: `cat_${idx + 1}`,
+          name: item.name,
+          weight: item.weight,
+          monthlyLimit,
+          weeklyLimit: roundCents(monthlyLimit / WEEKS_PER_MONTH),
+          carryoverAmount: roundCents(existingCarryovers[item.name] || 0),
+          isSavingsAllocation: Boolean(item.isSavingsAllocation),
+        };
+      });
     }
 
     function buildSeedState(accountId) {
       const today = new Date().toISOString().slice(0, 10);
       const ym = today.slice(0, 7);
-      const categories = buildDefaultCategories();
       if (accountId === 'demo_blank') {
+        const income = normalizeIncomeState({ incomeSource: 'weekly_post_tax', weeklyTakeHomeIncome: 1104.40, payFrequency: 'weekly' });
+        const monthlyRef = weeklyToPeriods(income.weeklyTakeHomeIncome).monthly;
         return {
           profile: { fullName: 'New User', city: 'San Jose', state: 'CA', filingStatus: 'single', dependents: 0 },
-          prefs: { payAnchorDate: today, carryOverUnused: false, lastBudgetResetMonth: ym },
-          income: normalizeIncomeState({ incomeSource: 'weekly_post_tax', weeklyTakeHomeIncome: 1104.40, payFrequency: 'weekly' }),
+          prefs: { payAnchorDate: today, carryOverUnused: false, lastBudgetResetMonth: ym, budgetTemplateId: 'balanced' },
+          income,
           scenarios: [],
-          categories,
+          categories: buildCategoriesFromTemplate('balanced', monthlyRef),
           transactions: [],
           recurring: [],
           savingsGoals: [],
@@ -517,6 +576,17 @@
         };
       }
       const isTX = accountId === 'demo_tx';
+      const weeklyPostTax = isTX ? 1175.00 : 1104.40;
+      const income = normalizeIncomeState({
+        incomeSource: 'weekly_post_tax',
+        weeklyTakeHomeIncome: weeklyPostTax,
+        hourlyRate: 36,
+        regularHoursPerWeek: 40,
+        overtimeHoursPerWeek: 0,
+        overtimeMultiplier: 1.5,
+        payFrequency: 'weekly',
+      });
+      const monthlyRef = weeklyToPeriods(weeklyPostTax).monthly;
       return {
         profile: {
           fullName: isTX ? 'Jordan Taylor' : 'Alex Rivera',
@@ -525,30 +595,22 @@
           filingStatus: 'single',
           dependents: 0,
         },
-        prefs: { payAnchorDate: today, carryOverUnused: false, lastBudgetResetMonth: ym },
-        income: normalizeIncomeState({
-          incomeSource: 'weekly_post_tax',
-          weeklyTakeHomeIncome: isTX ? 1175.00 : 1104.40,
-          hourlyRate: 36,
-          regularHoursPerWeek: 40,
-          overtimeHoursPerWeek: 0,
-          overtimeMultiplier: 1.5,
-          payFrequency: 'weekly',
-        }),
+        prefs: { payAnchorDate: today, carryOverUnused: false, lastBudgetResetMonth: ym, budgetTemplateId: 'balanced' },
+        income,
         scenarios: [
           { id: 'sc_1', name: 'Standard 40h', hourlyRate: 36, regularHoursPerWeek: 40, overtimeHoursPerWeek: 0, overtimeMultiplier: 1.5, payFrequency: 'weekly' },
         ],
-        categories,
+        categories: buildCategoriesFromTemplate('balanced', monthlyRef),
         transactions: [
-          { id: 'tx_1', date: `${ym}-01`, description: 'Rent / Housing', amount: 1600, type: 'expense', categoryId: 'cat_1', isRecurring: true },
+          { id: 'tx_1', date: `${ym}-01`, description: 'Rent / Housing', amount: roundCents(monthlyRef * 0.30), type: 'expense', categoryId: 'cat_1', isRecurring: true },
           { id: 'tx_2', date: `${ym}-04`, description: 'Trader Joe’s', amount: 138.40, type: 'expense', categoryId: 'cat_4', isRecurring: false },
-          { id: 'tx_3', date: `${ym}-07`, description: 'Weekly Paycheck Deposit', amount: isTX ? 1175.00 : 1104.40, type: 'income', categoryId: null, isRecurring: true },
+          { id: 'tx_3', date: `${ym}-07`, description: 'Weekly Paycheck Deposit', amount: weeklyPostTax, type: 'income', categoryId: null, isRecurring: true },
           { id: 'tx_4', date: `${ym}-10`, description: 'Electric & Gas', amount: 112.50, type: 'expense', categoryId: 'cat_2', isRecurring: true },
-          { id: 'tx_5', date: `${ym}-14`, description: 'Weekly Paycheck Deposit', amount: isTX ? 1175.00 : 1104.40, type: 'income', categoryId: null, isRecurring: true },
+          { id: 'tx_5', date: `${ym}-14`, description: 'Weekly Paycheck Deposit', amount: weeklyPostTax, type: 'income', categoryId: null, isRecurring: true },
         ],
         recurring: [
-          { id: 'rec_1', description: 'Rent / Housing', amount: 1600, type: 'expense', categoryId: 'cat_1', frequency: 'monthly', nextDate: `${ym}-28`, active: true },
-          { id: 'rec_2', description: 'Weekly Paycheck', amount: isTX ? 1175.00 : 1104.40, type: 'income', categoryId: null, frequency: 'weekly', nextDate: today, active: true },
+          { id: 'rec_1', description: 'Rent / Housing', amount: roundCents(monthlyRef * 0.30), type: 'expense', categoryId: 'cat_1', frequency: 'monthly', nextDate: `${ym}-28`, active: true },
+          { id: 'rec_2', description: 'Weekly Paycheck', amount: weeklyPostTax, type: 'income', categoryId: null, frequency: 'weekly', nextDate: today, active: true },
         ],
         savingsGoals: [
           { id: 'goal_1', name: 'Emergency Fund', targetAmount: 15000, currentAmount: 6200, startDate: `${ym}-01`, targetDate: '2027-12-01', contributionFrequency: 'monthly', contributionAmount: 500, contributions: [] },
@@ -579,6 +641,8 @@
     function validateProfileBundleObject(obj) {
       if (!obj || typeof obj !== 'object') return { error: 'JSON root must be an object.' };
       if (!obj.profile || !obj.income) return { error: 'Missing required profile or income fields.' };
+      const fallbackIncome = normalizeIncomeState(obj.income);
+      const fallbackMonthly = weeklyToPeriods(fallbackIncome.weeklyTakeHomeIncome).monthly;
       return {
         bundle: {
           profile: {
@@ -592,10 +656,11 @@
             payAnchorDate: String(obj.prefs?.payAnchorDate || new Date().toISOString().slice(0, 10)),
             carryOverUnused: Boolean(obj.prefs?.carryOverUnused),
             lastBudgetResetMonth: String(obj.prefs?.lastBudgetResetMonth || new Date().toISOString().slice(0, 7)),
+            budgetTemplateId: BUDGET_TEMPLATES[obj.prefs?.budgetTemplateId] ? obj.prefs.budgetTemplateId : 'balanced',
           },
-          income: normalizeIncomeState(obj.income),
+          income: fallbackIncome,
           scenarios: Array.isArray(obj.scenarios) ? obj.scenarios : [],
-          categories: Array.isArray(obj.categories) && obj.categories.length > 0 ? obj.categories : buildDefaultCategories(),
+          categories: Array.isArray(obj.categories) && obj.categories.length > 0 ? obj.categories : buildCategoriesFromTemplate('balanced', fallbackMonthly),
           transactions: Array.isArray(obj.transactions) ? obj.transactions : [],
           recurring: Array.isArray(obj.recurring) ? obj.recurring : [],
           savingsGoals: Array.isArray(obj.savingsGoals) ? obj.savingsGoals : [],
@@ -1139,8 +1204,29 @@
                   monthTx={monthTx}
                   takeHomeMonthly={incomeSummary.takeHome.monthly}
                   incomeSourceLabel={incomeSummary.sourceLabel}
+                  templateId={state.prefs.budgetTemplateId || 'balanced'}
                   carryOverUnused={state.prefs.carryOverUnused}
                   lastBudgetResetMonth={state.prefs.lastBudgetResetMonth || currentMonth}
+                  onToggleCarryOver={() => {
+                    const nextVal = !state.prefs.carryOverUnused;
+                    setState((prev) => ({ ...prev, prefs: { ...prev.prefs, carryOverUnused: nextVal } }));
+                    notify(`Carryover ${nextVal ? 'enabled' : 'disabled'}.`);
+                  }}
+                  onResetMonthCarryover={() => {
+                    setState((prev) => {
+                      const spentMap = {};
+                      for (const t of monthTx) if (t.type === 'expense' && t.categoryId) spentMap[t.categoryId] = roundCents((spentMap[t.categoryId] || 0) + Number(t.amount || 0));
+                      return {
+                        ...prev,
+                        prefs: { ...prev.prefs, lastBudgetResetMonth: currentMonth },
+                        categories: prev.categories.map((c) => ({
+                          ...c,
+                          carryoverAmount: prev.prefs.carryOverUnused ? roundCents(Math.max(0, parseMoneyInput(c.monthlyLimit) - (spentMap[c.id] || 0))) : 0,
+                        })),
+                      };
+                    });
+                    notify(`Budget month roll-forward recorded for ${currentMonth}.`);
+                  }}
                   onReorderCategories={(fromIdx, toIdx) => {
                     setState((prev) => {
                       if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= prev.categories.length || toIdx >= prev.categories.length) return prev;
@@ -1152,7 +1238,9 @@
                   }}
                   onAddCategory={(name, monthlyLimit, isSavingsAllocation) => {
                     const m = parseMoneyInput(monthlyLimit);
-                    setState((prev) => ({ ...prev, categories: [...prev.categories, { id: uid('cat'), name, monthlyLimit: m, weeklyLimit: roundCents(m / WEEKS_PER_MONTH), carryoverAmount: 0, isSavingsAllocation: Boolean(isSavingsAllocation) }] }));
+                    const w = roundCents(m / WEEKS_PER_MONTH);
+                    const weight = incomeSummary.takeHome.monthly > 0 ? roundCents((m / incomeSummary.takeHome.monthly) * 1000) / 1000 : 0;
+                    setState((prev) => ({ ...prev, categories: [...prev.categories, { id: uid('cat'), name, weight, monthlyLimit: m, weeklyLimit: w, carryoverAmount: 0, isSavingsAllocation: Boolean(isSavingsAllocation) }] }));
                     notify(`Added category "${name}" (${fmtUSD(m)}/mo).`);
                   }}
                   onRenameCategory={(id, name) => setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, name } : c)) }))}
@@ -1165,11 +1253,11 @@
                     setState((prev) => ({ ...prev, categories: prev.categories.map((c) => (c.id === id ? { ...c, weeklyLimit: w, monthlyLimit: roundCents(w * WEEKS_PER_MONTH) } : c)) }));
                   }}
                   onDeleteCategory={(id) => { setState((prev) => ({ ...prev, categories: prev.categories.filter((c) => c.id !== id) })); notify('Category removed.'); }}
-                  onApplySuggestedTemplate={() => {
-                    const incomeM = incomeSummary.takeHome.monthly || 3600;
-                    const weights = { Housing: 0.34, Utilities: 0.05, Transportation: 0.08, Groceries: 0.12, Restaurants: 0.05, Healthcare: 0.03, Insurance: 0.04, 'Debt payments': 0.08, Shopping: 0.04, Entertainment: 0.03, Subscriptions: 0.02, 'Personal care': 0.02, Savings: 0.12, Miscellaneous: 0.03 };
-                    setState((prev) => ({ ...prev, categories: prev.categories.map((c) => { const m = roundCents(incomeM * (weights[c.name] || 0.02)); return { ...c, monthlyLimit: m, weeklyLimit: roundCents(m / WEEKS_PER_MONTH) }; }) }));
-                    notify('Applied suggested budget limits based on your active take-home pay.');
+                  onApplyTemplate={(tplId) => {
+                    const carryMap = Object.fromEntries(state.categories.map((c) => [c.name, c.carryoverAmount || 0]));
+                    const nextCats = buildCategoriesFromTemplate(tplId, incomeSummary.takeHome.monthly || 3600, carryMap);
+                    setState((prev) => ({ ...prev, prefs: { ...prev.prefs, budgetTemplateId: tplId }, categories: nextCats }));
+                    notify(`Applied "${BUDGET_TEMPLATES[tplId]?.label || tplId}" template from active take-home pay.`);
                   }}
                 />
               )}
@@ -1575,6 +1663,12 @@
                     <label className="text-xs text-[#5c6660]">Overtime Hrs/Wk<input type="number" min="0" max="168" value={form.overtimeHoursPerWeek} onChange={(e) => setForm({ ...form, overtimeHoursPerWeek: Number(e.target.value) || 0 })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
                     <label className="text-xs text-[#5c6660]">OT Multiplier<input type="number" min="1" max="4" step="0.1" value={form.overtimeMultiplier} onChange={(e) => setForm({ ...form, overtimeMultiplier: Number(e.target.value) || 1.5 })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
                   </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                    <label className="text-xs text-[#5c6660]">Pre-Tax Deductions $/mo<input type="number" min="0" value={form.preTaxDeductionsMonthly} onChange={(e) => setForm({ ...form, preTaxDeductionsMonthly: Number(e.target.value) || 0 })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
+                    <label className="text-xs text-[#5c6660]">401(k)/Retirement $/mo<input type="number" min="0" value={form.retirementMonthly} onChange={(e) => setForm({ ...form, retirementMonthly: Number(e.target.value) || 0 })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
+                    <label className="text-xs text-[#5c6660]">Health Insurance $/mo<input type="number" min="0" value={form.healthInsuranceMonthly} onChange={(e) => setForm({ ...form, healthInsuranceMonthly: Number(e.target.value) || 0 })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
+                    <label className="text-xs text-[#5c6660]">Fed OT Deduction $/yr<input type="number" min="0" value={form.federalQualifiedOvertimeDeductionAnnual} onChange={(e) => setForm({ ...form, federalQualifiedOvertimeDeductionAnnual: Number(e.target.value) || 0 })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
+                  </div>
                 </div>
               )}
               <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Save Income &amp; Check Budget</button>
@@ -1598,11 +1692,18 @@
                 </div>
               ) : (
                 <div className="space-y-1.5 text-xs">
-                  <div className="flex justify-between"><span>Total Gross</span><span>{fmtUSD(taxPreview.totalGross.monthly, 0)}/mo</span></div>
+                  <div className="flex justify-between"><span>Regular Gross</span><span>{fmtUSD(taxPreview.regularGross.monthly, 0)}/mo</span></div>
+                  <div className="flex justify-between"><span>Overtime Gross</span><span>{fmtUSD(taxPreview.overtimeGross.monthly, 0)}/mo</span></div>
+                  <div className="flex justify-between font-medium"><span>Total Gross</span><span>{fmtUSD(taxPreview.totalGross.monthly, 0)}/mo</span></div>
                   <div className="flex justify-between"><span>Federal Tax</span><span>-{fmtUSD(taxPreview.federalTax.monthly, 0)}/mo</span></div>
                   <div className="flex justify-between"><span>State Tax ({form.state})</span><span>-{fmtUSD(taxPreview.stateTax.monthly, 0)}/mo</span></div>
-                  <div className="flex justify-between"><span>FICA + SDI</span><span>-{fmtUSD(taxPreview.socialSecurity.monthly + taxPreview.medicare.monthly + taxPreview.caSdi.monthly, 0)}/mo</span></div>
+                  <div className="flex justify-between"><span>Social Security</span><span>-{fmtUSD(taxPreview.socialSecurity.monthly, 0)}/mo</span></div>
+                  <div className="flex justify-between"><span>Medicare + Addl</span><span>-{fmtUSD(taxPreview.medicare.monthly + taxPreview.additionalMedicare.monthly, 0)}/mo</span></div>
+                  {form.state === 'CA' && <div className="flex justify-between"><span>CA SDI (1.3%)</span><span>-{fmtUSD(taxPreview.caSdi.monthly, 0)}/mo</span></div>}
                   <div className="flex justify-between font-semibold text-[#5d7a69] pt-2 border-t border-[#e4e8e5]"><span>Est. Take-Home</span><span>{fmtUSD(taxPreview.takeHome.monthly, 0)}/mo</span></div>
+                  <ul className="pt-2 border-t border-[#e4e8e5] space-y-1 text-[11px] text-[#5c6660] list-disc pl-4">
+                    {taxPreview.explanations.map((line, i) => <li key={i}>{line}</li>)}
+                  </ul>
                 </div>
               )}
             </div>
@@ -1611,11 +1712,16 @@
       );
     }
 
-    function BudgetView({ categories, monthTx, takeHomeMonthly, incomeSourceLabel, carryOverUnused, lastBudgetResetMonth, onReorderCategories, onAddCategory, onRenameCategory, onUpdateLimit, onUpdateWeeklyLimit, onDeleteCategory, onApplySuggestedTemplate }) {
+    function BudgetView({
+      categories, monthTx, takeHomeMonthly, incomeSourceLabel, templateId, carryOverUnused, lastBudgetResetMonth,
+      onToggleCarryOver, onResetMonthCarryover, onReorderCategories, onAddCategory, onRenameCategory,
+      onUpdateLimit, onUpdateWeeklyLimit, onDeleteCategory, onApplyTemplate,
+    }) {
       const [newName, setNewName] = useState('');
       const [newLimit, setNewLimit] = useState('150');
       const [newSavings, setNewSavings] = useState(false);
       const [formError, setFormError] = useState('');
+      const [selectedTemplate, setSelectedTemplate] = useState(templateId || 'balanced');
       const totalLimits = useMemo(() => roundCents(categories.reduce((s, c) => s + parseMoneyInput(c.monthlyLimit), 0)), [categories]);
       const spentByCat = useMemo(() => {
         const m = {};
@@ -1625,13 +1731,25 @@
 
       return (
         <div className="space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
               <h1 className="text-xl sm:text-2xl font-semibold">Budget</h1>
-              <p className="text-xs sm:text-sm text-[#5c6660]">{incomeSourceLabel}: <strong>{fmtUSD(takeHomeMonthly)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits)}/mo</strong> · Last reset: {lastBudgetResetMonth}</p>
+              <p className="text-xs sm:text-sm text-[#5c6660]">
+                {incomeSourceLabel}: <strong>{fmtUSD(takeHomeMonthly)}/mo</strong> · Allocated: <strong>{fmtUSD(totalLimits)}/mo</strong> · Last reset: {lastBudgetResetMonth}
+              </p>
             </div>
-            <button type="button" onClick={onApplySuggestedTemplate} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium self-start">Apply Suggested Budget</button>
+            <div className="flex flex-wrap gap-2 items-center">
+              <select value={selectedTemplate} onChange={(e) => setSelectedTemplate(e.target.value)} aria-label="Budget template" className="rounded-xl border border-[#e4e8e5] bg-white px-3 py-2 text-xs">
+                {Object.values(BUDGET_TEMPLATES).map((tpl) => <option key={tpl.id} value={tpl.id}>{tpl.label}</option>)}
+              </select>
+              <button type="button" onClick={() => onApplyTemplate(selectedTemplate)} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Apply Template</button>
+              <button type="button" onClick={onToggleCarryOver} className={`px-3 py-2 rounded-xl border text-xs font-medium ${carryOverUnused ? 'bg-[#eef3f0] border-[#5d7a69] text-[#5d7a69]' : 'bg-white border-[#e4e8e5] text-[#5c6660]'}`}>
+                Carryover: {carryOverUnused ? 'On' : 'Off'}
+              </button>
+              <button type="button" onClick={onResetMonthCarryover} className="px-3 py-2 rounded-xl border border-[#e4e8e5] bg-white text-xs font-medium">Roll Forward Month</button>
+            </div>
           </div>
+
           <form onSubmit={(e) => {
             e.preventDefault();
             const trimmed = newName.trim();
@@ -1649,10 +1767,12 @@
             <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Add Category</button>
             {formError && <p className="w-full text-xs text-red-600">{formError}</p>}
           </form>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {categories.map((c, idx) => {
               const spent = spentByCat[c.id] || 0;
               const monthlyLimit = parseMoneyInput(c.monthlyLimit);
+              const weeklyLimit = parseMoneyInput(c.weeklyLimit ?? monthlyLimit / WEEKS_PER_MONTH);
               const carryover = carryOverUnused ? parseMoneyInput(c.carryoverAmount) : 0;
               const effectiveLimit = roundCents(monthlyLimit + carryover);
               const remaining = roundCents(effectiveLimit - spent);
@@ -1661,15 +1781,25 @@
                 <div key={c.id} className="card p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <input value={c.name} onChange={(e) => onRenameCategory(c.id, e.target.value)} className="font-medium text-sm bg-transparent border-b border-transparent focus:border-[#5d7a69] focus:outline-none flex-1 min-w-0" />
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {idx > 0 && <button type="button" onClick={() => onReorderCategories(idx, idx - 1)} className="text-xs text-[#5c6660] px-1">↑</button>}
-                      <DraftMoneyInput value={monthlyLimit} ariaLabel={`${c.name} monthly limit`} onCommit={(val) => onUpdateLimit(c.id, val)} className="w-24 rounded-lg border border-[#e4e8e5] px-2 py-1 text-xs text-right" />
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button type="button" disabled={idx === 0} onClick={() => onReorderCategories(idx, idx - 1)} className="text-xs text-[#5c6660] disabled:opacity-30 px-1">↑</button>
+                      <button type="button" disabled={idx === categories.length - 1} onClick={() => onReorderCategories(idx, idx + 1)} className="text-xs text-[#5c6660] disabled:opacity-30 px-1">↓</button>
                       <button type="button" onClick={() => onDeleteCategory(c.id)} className="text-xs text-[#5c6660] hover:text-red-600 px-1.5">✕</button>
                     </div>
                   </div>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-[#5c6660]">
+                    <label className="flex items-center justify-between gap-1.5 bg-[#f8f9f8] border border-[#e4e8e5] rounded-lg px-2 py-1">
+                      <span>Mo $</span>
+                      <DraftMoneyInput value={monthlyLimit} ariaLabel={`${c.name} monthly limit`} onCommit={(val) => onUpdateLimit(c.id, val)} className="w-20 bg-transparent text-right text-xs text-[#1f2421] focus:outline-none" />
+                    </label>
+                    <label className="flex items-center justify-between gap-1.5 bg-[#f8f9f8] border border-[#e4e8e5] rounded-lg px-2 py-1">
+                      <span>Wk $</span>
+                      <DraftMoneyInput value={weeklyLimit} ariaLabel={`${c.name} weekly limit`} onCommit={(val) => onUpdateWeeklyLimit(c.id, val)} className="w-20 bg-transparent text-right text-xs text-[#1f2421] focus:outline-none" />
+                    </label>
+                  </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className={`h-full ${remaining < 0 ? 'bg-red-500' : 'bg-[#5d7a69]'}`} style={{ width: `${pct}%` }} /></div>
                   <div className="flex justify-between text-[11px] text-[#5c6660]">
-                    <span>Spent: {fmtUSD(spent)} of {fmtUSD(effectiveLimit)}</span>
+                    <span>Spent: {fmtUSD(spent)} of {fmtUSD(effectiveLimit)}{carryover > 0 ? ` (+${fmtUSD(carryover, 0)} carry)` : ''}</span>
                     <span className={remaining < 0 ? 'text-red-600 font-medium' : 'text-[#5d7a69] font-medium'}>{remaining < 0 ? `Over ${fmtUSD(Math.abs(remaining))}` : `${fmtUSD(remaining)} left`}</span>
                   </div>
                 </div>
@@ -1683,6 +1813,8 @@
     function TransactionsView({ transactions, recurring, categories, categoryMap, onAddTx, onEditTx, onDeleteTx, onClearAllTx, onAddRecurring, onDeleteRecurring, onPostRecurring }) {
       const [form, setForm] = useState({ date: new Date().toISOString().slice(0, 10), description: '', amount: '', type: 'expense', categoryId: categories[0]?.id || '', isRecurring: false });
       const [editingId, setEditingId] = useState(null);
+      const [recForm, setRecForm] = useState({ description: '', amount: '', type: 'expense', categoryId: categories[0]?.id || '', frequency: 'monthly', nextDate: new Date().toISOString().slice(0, 10) });
+
       return (
         <div className="space-y-5">
           <div className="flex items-center justify-between">
@@ -1695,13 +1827,19 @@
             if (!form.description.trim() || !(amt > 0)) return;
             const payload = { ...form, amount: amt, categoryId: form.type === 'income' ? null : (form.categoryId || null) };
             if (editingId) { onEditTx({ ...payload, id: editingId }); setEditingId(null); } else onAddTx(payload);
-            setForm((p) => ({ ...p, description: '', amount: '' }));
-          }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+            setForm((p) => ({ ...p, description: '', amount: '', isRecurring: false }));
+          }} className="card p-4 grid grid-cols-1 sm:grid-cols-7 gap-2.5 items-center">
             <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="text" required placeholder="Description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="text" inputMode="decimal" required placeholder="Amount ($)" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs"><option value="expense">Expense</option><option value="income">Income</option></select>
-            <button type="submit" className="btn-sage px-3 py-2 rounded-xl text-xs font-medium">{editingId ? 'Save' : 'Add'}</button>
+            <select disabled={form.type === 'income'} value={form.categoryId || ''} onChange={(e) => setForm({ ...form, categoryId: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs disabled:opacity-50">
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1 text-[11px] text-[#5c6660]"><input type="checkbox" checked={form.isRecurring} onChange={(e) => setForm({ ...form, isRecurring: e.target.checked })} className="accent-[#5d7a69]" />Rec</label>
+              <button type="submit" className="btn-sage px-3 py-2 rounded-xl text-xs font-medium flex-1">{editingId ? 'Save' : 'Add'}</button>
+            </div>
           </form>
           <div className="card p-4 overflow-x-auto">
             <table className="w-full text-xs">
@@ -1710,11 +1848,11 @@
                 {transactions.map((t) => (
                   <tr key={t.id}>
                     <td className="py-2">{t.date}</td>
-                    <td className="py-2 font-medium">{t.description}</td>
+                    <td className="py-2 font-medium">{t.description}{t.isRecurring ? ' · rec' : ''}</td>
                     <td className="py-2 text-[#5c6660]">{t.type === 'income' ? 'Income' : (categoryMap[t.categoryId]?.name || 'Expense')}</td>
                     <td className={`py-2 text-right font-semibold ${t.type === 'income' ? 'text-[#5d7a69]' : ''}`}>{t.type === 'income' ? '+' : '-'}{fmtUSD(t.amount)}</td>
                     <td className="py-2 text-right space-x-2">
-                      <button type="button" onClick={() => { setEditingId(t.id); setForm({ ...t }); }} className="text-[#5d7a69]">Edit</button>
+                      <button type="button" onClick={() => { setEditingId(t.id); setForm({ ...t, categoryId: t.categoryId || categories[0]?.id || '' }); }} className="text-[#5d7a69]">Edit</button>
                       <button type="button" onClick={() => onDeleteTx(t.id)} className="text-red-600">Delete</button>
                     </td>
                   </tr>
@@ -1722,47 +1860,80 @@
               </tbody>
             </table>
           </div>
-          {recurring.length > 0 && (
-            <div className="card p-4 space-y-2 text-xs">
-              <h2 className="text-sm font-semibold">Recurring Templates</h2>
-              {recurring.map((r) => (
-                <div key={r.id} className="flex items-center justify-between py-1.5 border-t border-[#e4e8e5]">
-                  <span><strong>{r.description}</strong> ({r.frequency})</span>
-                  <div className="flex gap-2">
-                    <button type="button" onClick={() => onPostRecurring(r)} className="px-2.5 py-1 rounded-lg bg-[#eef3f0] text-[#5d7a69] font-medium">Post Now</button>
-                    <button type="button" onClick={() => onDeleteRecurring(r.id)} className="text-red-600">Delete</button>
-                  </div>
+
+          <div className="card p-4 space-y-3 text-xs">
+            <h2 className="text-sm font-semibold">Recurring Templates</h2>
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              const amt = parseMoneyInput(recForm.amount);
+              if (!recForm.description.trim() || !(amt > 0)) return;
+              onAddRecurring({ ...recForm, amount: amt, categoryId: recForm.type === 'income' ? null : (recForm.categoryId || null) });
+              setRecForm((p) => ({ ...p, description: '', amount: '' }));
+            }} className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+              <input type="text" required placeholder="Bill or paycheck name" value={recForm.description} onChange={(e) => setRecForm({ ...recForm, description: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-1.5" />
+              <input type="text" inputMode="decimal" required placeholder="Amount $" value={recForm.amount} onChange={(e) => setRecForm({ ...recForm, amount: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5" />
+              <select value={recForm.frequency} onChange={(e) => setRecForm({ ...recForm, frequency: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5"><option value="weekly">Weekly</option><option value="biweekly">Biweekly</option><option value="monthly">Monthly</option></select>
+              <input type="date" value={recForm.nextDate} onChange={(e) => setRecForm({ ...recForm, nextDate: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5" />
+              <button type="submit" className="btn-sage px-3 py-1.5 rounded-xl font-medium">+ Template</button>
+            </form>
+            {recurring.map((r) => (
+              <div key={r.id} className="flex items-center justify-between py-1.5 border-t border-[#e4e8e5]">
+                <span><strong>{r.description}</strong> · {fmtUSD(r.amount)} ({r.frequency}, next {r.nextDate})</span>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => onPostRecurring(r)} className="px-2.5 py-1 rounded-lg bg-[#eef3f0] text-[#5d7a69] font-medium">Post Now</button>
+                  <button type="button" onClick={() => onDeleteRecurring(r.id)} className="text-red-600">Delete</button>
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
+            ))}
+          </div>
         </div>
       );
     }
 
-    function SavingsView({ goals, onAddGoal, onContribute, onDeleteGoal }) {
+    function SavingsView({ goals, onAddGoal, onUpdateGoalDates, onContribute, onDeleteGoal, onClearAllGoals }) {
       const [name, setName] = useState('');
       const [target, setTarget] = useState('5000');
+      const [targetDate, setTargetDate] = useState('');
       const [contrib, setContrib] = useState({});
       return (
         <div className="space-y-5">
-          <h1 className="text-xl sm:text-2xl font-semibold">Savings Goals</h1>
-          <form onSubmit={(e) => { e.preventDefault(); if (!name.trim()) return; onAddGoal({ name: name.trim(), targetAmount: Math.max(1, parseMoneyInput(target, 100)), currentAmount: 0, startDate: new Date().toISOString().slice(0, 10), targetDate: null }); setName(''); }} className="card p-4 flex flex-wrap gap-2">
+          <div className="flex items-center justify-between">
+            <h1 className="text-xl sm:text-2xl font-semibold">Savings Goals</h1>
+            {goals.length > 0 && <button type="button" onClick={onClearAllGoals} className="px-3 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-medium">Clear All Goals</button>}
+          </div>
+          <form onSubmit={(e) => { e.preventDefault(); if (!name.trim()) return; onAddGoal({ name: name.trim(), targetAmount: Math.max(1, parseMoneyInput(target, 100)), currentAmount: 0, startDate: new Date().toISOString().slice(0, 10), targetDate: targetDate || null }); setName(''); setTargetDate(''); }} className="card p-4 flex flex-wrap gap-2">
             <input type="text" required placeholder="Goal name" value={name} onChange={(e) => setName(e.target.value)} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs flex-1 min-w-[180px]" />
             <input type="text" inputMode="decimal" value={target} onChange={(e) => setTarget(e.target.value)} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs w-32" />
+            <input type="date" value={targetDate} onChange={(e) => setTargetDate(e.target.value)} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Create Goal</button>
           </form>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {goals.map((g) => {
               const pct = g.targetAmount > 0 ? Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100)) : 0;
+              const plan = computeSuggestedMonthlyContribution(g.currentAmount, g.targetAmount, g.startDate, g.targetDate);
               return (
                 <div key={g.id} className="card p-5 space-y-3">
-                  <div className="flex justify-between"><div><h2 className="font-semibold text-sm">{g.name}</h2><p className="text-xs text-[#5c6660]">{fmtUSD(g.currentAmount)} of {fmtUSD(g.targetAmount)} ({pct}%)</p></div><button type="button" onClick={() => onDeleteGoal(g.id)} className="text-xs text-red-600">Delete</button></div>
+                  <div className="flex justify-between">
+                    <div>
+                      <h2 className="font-semibold text-sm">{g.name}</h2>
+                      <p className="text-xs text-[#5c6660]">{fmtUSD(g.currentAmount)} of {fmtUSD(g.targetAmount)} ({pct}%)</p>
+                      {plan.suggestedMonthly !== null && <p className="text-[11px] text-[#5d7a69] mt-0.5">Suggested: {fmtUSD(plan.suggestedMonthly)}/mo over ~{plan.months} mo</p>}
+                    </div>
+                    <button type="button" onClick={() => onDeleteGoal(g.id)} className="text-xs text-red-600">Delete</button>
+                  </div>
                   <div className="h-2 rounded-full bg-[#eef3f0] overflow-hidden"><div className="h-full bg-[#5d7a69]" style={{ width: `${pct}%` }} /></div>
+                  <div className="flex flex-wrap gap-2 items-center text-xs">
+                    <label className="text-[11px] text-[#5c6660] flex items-center gap-1">Target date <input type="date" value={g.targetDate || ''} onChange={(e) => onUpdateGoalDates(g.id, g.startDate, e.target.value || null)} className="rounded-lg border border-[#e4e8e5] px-2 py-1 text-[11px]" /></label>
+                  </div>
                   <div className="flex gap-2">
                     <input type="text" inputMode="decimal" placeholder="Contribution $" value={contrib[g.id] || ''} onChange={(e) => setContrib((p) => ({ ...p, [g.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
                     <button type="button" onClick={() => { const amt = parseMoneyInput(contrib[g.id]); if (!(amt > 0)) return; onContribute(g.id, amt); setContrib((p) => ({ ...p, [g.id]: '' })); }} className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Contribute</button>
                   </div>
+                  {Array.isArray(g.contributions) && g.contributions.length > 0 && (
+                    <div className="pt-2 border-t border-[#e4e8e5] text-[11px] text-[#5c6660] space-y-1">
+                      {g.contributions.slice(0, 3).map((c) => <div key={c.id} className="flex justify-between"><span>{c.date}</span><span>+{fmtUSD(c.amount)}</span></div>)}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1771,7 +1942,7 @@
       );
     }
 
-    function DebtView({ debts, onAddDebt, onRecordPayment, onDeleteDebt }) {
+    function DebtView({ debts, onAddDebt, onRecordPayment, onDeleteDebt, onClearAllDebts }) {
       const [extraMonthly, setExtraMonthly] = useState(150);
       const [form, setForm] = useState({ name: '', type: 'credit_card', balance: '', apr: '18.9', minPayment: '50', dueDay: 15 });
       const [pay, setPay] = useState({});
@@ -1781,15 +1952,19 @@
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h1 className="text-xl sm:text-2xl font-semibold">Debt Payoff Planner</h1>
-            <label className="text-xs text-[#5c6660] flex items-center gap-2">Extra $/mo <input type="number" min="0" value={extraMonthly} onChange={(e) => setExtraMonthly(parseMoneyInput(e.target.value))} className="w-24 rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" /></label>
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-[#5c6660] flex items-center gap-2">Extra $/mo <input type="number" min="0" value={extraMonthly} onChange={(e) => setExtraMonthly(parseMoneyInput(e.target.value))} className="w-24 rounded-xl border border-[#e4e8e5] px-2.5 py-1.5 text-xs text-[#1f2421]" /></label>
+              {debts.length > 0 && <button type="button" onClick={onClearAllDebts} className="px-3 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-medium">Clear All</button>}
+            </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="card p-5 border-l-4 border-l-[#5d7a69]"><h2 className="font-semibold text-sm">Avalanche</h2><p className="text-xl font-semibold mt-1">{avalanche.months} mo · {fmtUSD(avalanche.totalInterest)} interest</p></div>
-            <div className="card p-5"><h2 className="font-semibold text-sm">Snowball</h2><p className="text-xl font-semibold mt-1">{snowball.months} mo · {fmtUSD(snowball.totalInterest)} interest</p></div>
+            <div className="card p-5 border-l-4 border-l-[#5d7a69]"><h2 className="font-semibold text-sm">Avalanche (Highest APR)</h2><p className="text-xl font-semibold mt-1">{avalanche.months} mo · {fmtUSD(avalanche.totalInterest)} interest</p><p className="text-[11px] text-[#5c6660] mt-1">Order: {avalanche.order.join(' → ') || 'None'}</p></div>
+            <div className="card p-5"><h2 className="font-semibold text-sm">Snowball (Smallest Balance)</h2><p className="text-xl font-semibold mt-1">{snowball.months} mo · {fmtUSD(snowball.totalInterest)} interest</p><p className="text-[11px] text-[#5c6660] mt-1">Order: {snowball.order.join(' → ') || 'None'}</p></div>
           </div>
           <div className="card p-5"><GroupedComparisonCanvas avalanche={avalanche} snowball={snowball} /></div>
-          <form onSubmit={(e) => { e.preventDefault(); const bal = parseMoneyInput(form.balance); if (!form.name.trim() || !(bal > 0)) return; onAddDebt({ ...form, balance: bal, apr: Number(form.apr) || 0, minPayment: parseMoneyInput(form.minPayment), dueDay: Number(form.dueDay) || 1 }); setForm((p) => ({ ...p, name: '', balance: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+          <form onSubmit={(e) => { e.preventDefault(); const bal = parseMoneyInput(form.balance); if (!form.name.trim() || !(bal > 0)) return; onAddDebt({ ...form, balance: bal, apr: Number(form.apr) || 0, minPayment: parseMoneyInput(form.minPayment), dueDay: Number(form.dueDay) || 1 }); setForm((p) => ({ ...p, name: '', balance: '' })); }} className="card p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5">
             <input type="text" required placeholder="Account name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="sm:col-span-2 rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
+            <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs"><option value="credit_card">Credit Card</option><option value="auto">Auto Loan</option><option value="student">Student Loan</option><option value="personal">Personal Loan</option></select>
             <input type="number" required min="0.01" step="0.01" placeholder="Balance ($)" value={form.balance} onChange={(e) => setForm({ ...form, balance: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <input type="number" min="0" step="0.1" placeholder="APR %" value={form.apr} onChange={(e) => setForm({ ...form, apr: e.target.value })} className="rounded-xl border border-[#e4e8e5] px-3 py-2 text-xs" />
             <button type="submit" className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Add Debt</button>
@@ -1797,7 +1972,7 @@
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {debts.map((d) => (
               <div key={d.id} className="card p-4 space-y-2">
-                <div className="flex justify-between"><div><h3 className="font-semibold text-sm">{d.name}</h3><p className="text-xs text-[#5c6660]">{d.apr}% APR · {fmtUSD(d.balance)}</p></div><button type="button" onClick={() => onDeleteDebt(d.id)} className="text-xs text-red-600">Remove</button></div>
+                <div className="flex justify-between"><div><h3 className="font-semibold text-sm">{d.name}</h3><p className="text-xs text-[#5c6660]">{d.type.replace('_', ' ')} · {d.apr}% APR · Min {fmtUSD(d.minPayment)}/mo · Due day {d.dueDay || 1} · {fmtUSD(d.balance)}</p></div><button type="button" onClick={() => onDeleteDebt(d.id)} className="text-xs text-red-600">Remove</button></div>
                 <div className="flex gap-2">
                   <input type="number" min="0.01" step="0.01" placeholder="Payment $" value={pay[d.id] || ''} onChange={(e) => setPay((p) => ({ ...p, [d.id]: e.target.value }))} className="rounded-xl border border-[#e4e8e5] px-3 py-1.5 text-xs flex-1" />
                   <button type="button" onClick={() => { const amt = parseMoneyInput(pay[d.id]); if (!(amt > 0)) return; onRecordPayment(d.id, amt); setPay((p) => ({ ...p, [d.id]: '' })); }} className="btn-sage px-3 py-1.5 rounded-xl text-xs font-medium">Pay</button>
@@ -1813,6 +1988,12 @@
       const incomeSum = transactions.filter((t) => t.type === 'income').reduce((s, t) => s + Number(t.amount || 0), 0);
       const expenseSum = transactions.filter((t) => t.type === 'expense').reduce((s, t) => s + Number(t.amount || 0), 0);
       const savedSum = savingsGoals.reduce((s, g) => s + Number(g.currentAmount || 0), 0);
+      const spentByCat = useMemo(() => {
+        const m = {};
+        for (const t of transactions) if (t.type === 'expense' && t.categoryId) m[t.categoryId] = roundCents((m[t.categoryId] || 0) + Number(t.amount || 0));
+        return m;
+      }, [transactions]);
+
       return (
         <div className="space-y-5">
           <h1 className="text-xl sm:text-2xl font-semibold">Reports &amp; Analytics</h1>
@@ -1823,6 +2004,26 @@
             <div className="card p-4"><p className="text-xs text-[#5c6660]">Debt</p><p className="text-lg font-semibold">{fmtUSD(totalDebtBalance)}</p></div>
           </div>
           <div className="card p-5"><BarChartCanvas data={[{ label: 'Income', value: incomeSum, color: '#5d7a69' }, { label: 'Expenses', value: expenseSum, color: '#9c7a6b' }, { label: 'Budget Cap', value: totalBudgetLimit, color: '#6d8299' }]} /></div>
+          <div className="card p-4 overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead><tr className="text-[#5c6660] border-b border-[#e4e8e5]"><th className="text-left py-2">Category</th><th className="text-right py-2">Monthly Limit</th><th className="text-right py-2">Recorded Spend</th><th className="text-right py-2">Variance</th></tr></thead>
+              <tbody className="divide-y divide-[#e4e8e5]">
+                {categories.map((c) => {
+                  const limit = parseMoneyInput(c.monthlyLimit);
+                  const spent = spentByCat[c.id] || 0;
+                  const variance = roundCents(limit - spent);
+                  return (
+                    <tr key={c.id}>
+                      <td className="py-2 font-medium">{c.name}</td>
+                      <td className="py-2 text-right">{fmtUSD(limit)}</td>
+                      <td className="py-2 text-right">{fmtUSD(spent)}</td>
+                      <td className={`py-2 text-right font-medium ${variance < 0 ? 'text-red-600' : 'text-[#5d7a69]'}`}>{fmtUSD(variance)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       );
     }
@@ -1839,11 +2040,33 @@
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="text-xs text-[#5c6660]">Full Name<input value={state.profile.fullName} onChange={(e) => onUpdateProfile({ fullName: e.target.value })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
               <label className="text-xs text-[#5c6660]">State<select value={state.profile.state} onChange={(e) => onUpdateProfile({ state: e.target.value })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]"><option value="CA">California</option><option value="TX">Texas</option></select></label>
+              <label className="text-xs text-[#5c6660]">Pay Anchor Date<input type="date" value={state.prefs.payAnchorDate || ''} onChange={(e) => onUpdatePrefs({ payAnchorDate: e.target.value })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
+              <label className="text-xs text-[#5c6660]">Budget Reset Month<input type="month" value={state.prefs.lastBudgetResetMonth || ''} onChange={(e) => onUpdatePrefs({ lastBudgetResetMonth: e.target.value })} className="mt-1 w-full rounded-xl border border-[#e4e8e5] px-3 py-2 text-sm text-[#1f2421]" /></label>
             </div>
+            <label className="inline-flex items-center gap-2 text-xs text-[#5c6660]">
+              <input type="checkbox" checked={Boolean(state.prefs.carryOverUnused)} onChange={(e) => onUpdatePrefs({ carryOverUnused: e.target.checked })} className="accent-[#5d7a69]" />
+              Carry over unused monthly budget amounts
+            </label>
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={onExportCSV} className="btn-sage px-4 py-2 rounded-xl text-xs font-medium">Download CSV</button>
               <button type="button" onClick={onExportProfileBundle} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Profile JSON</button>
               <button type="button" onClick={onExportJSON} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Backup JSON</button>
+              <label className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium cursor-pointer">
+                Restore Backup JSON
+                <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file || file.size > MAX_PROFILE_UPLOAD_BYTES) return setBundleError('Invalid or oversized backup file.');
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    try {
+                      const parsed = JSON.parse(String(reader.result));
+                      onImportJSON(parsed);
+                      setBundleError(null);
+                    } catch { setBundleError('Invalid backup JSON.'); }
+                  };
+                  reader.readAsText(file);
+                }} />
+              </label>
               <button type="button" onClick={onOpenSupabaseModal} className="px-4 py-2 rounded-xl border border-[#e4e8e5] text-xs font-medium">Supabase Notes</button>
               <button type="button" onClick={onResetAccount} className="px-4 py-2 rounded-xl border border-red-200 text-red-700 text-xs font-medium">Reset Account</button>
             </div>
