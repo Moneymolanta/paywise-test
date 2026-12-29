@@ -1,0 +1,12 @@
+[Unit]
+Description=Paywise
+After=network.target
+
+[Service]
+User=paywise
+WorkingDirectory=/opt/paywise
+ExecStart=/usr/bin/node --env-file=.env server.js
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
