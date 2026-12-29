@@ -1,0 +1,6 @@
+node_modules/
+.env
+*.enc
+*.tmp
+paywise-*.json
+__pycache__/

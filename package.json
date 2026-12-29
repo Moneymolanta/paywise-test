@@ -1,0 +1,2 @@
+{ "name": "paywise", "private": true, "scripts": { "start": "node --env-file=.env server.js" }, "engines": { "node": ">=20.6" },
+  "dependencies": { "express": "^5", "express-rate-limit": "^8", "helmet": "^8", "jose": "^6", "plaid": "^53" } }
