@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Paywise</title>
+<script src="sync.js"></script>
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f4;--card:#fff;--ink:#1f2421;--mute:#5c6660;--line:#e1e6e3;--sage:#4d6b5a;--on:#fff;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#131715;--card:#1c221f;--ink:#e8ede9;--mute:#9eaaa3;--line:#2e3732;--sage:#8fb39e;--on:#10201a;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+main,header{max-width:720px;margin:auto;padding:14px}
+main{padding-bottom:150px}
+header{display:flex;justify-content:space-between;align-items:center;padding-top:calc(14px + env(safe-area-inset-top))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+h2{font-size:15px;margin:0 0 10px}
+.big{font-size:40px;font-weight:700;font-variant-numeric:tabular-nums}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--line)}
+.mute{color:var(--mute);font-size:13px}.bad{color:var(--bad)}
+input,select,button{font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}
+button{cursor:pointer}button.go{background:var(--sage);color:var(--on);border:0}
+form{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}form>*{flex:1 1 130px}
+.bar{height:8px;background:var(--line);border-radius:8px;overflow:hidden;width:100%}.bar i{display:block;height:100%;background:var(--sage)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:center;gap:4px;background:var(--card);border-top:1px solid var(--line);padding:8px 4px calc(8px + env(safe-area-inset-bottom))}
+nav button{border:0;font-size:13px;padding:8px 6px}
+.pie{width:180px;height:180px;border-radius:50%;margin:0 auto 12px;-webkit-mask:radial-gradient(transparent 48%,#000 49%);mask:radial-gradient(transparent 48%,#000 49%);print-color-adjust:exact}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}nav [aria-current]{color:var(--sage);font-weight:700}
+</style>
+</head>
+<body>
+<header><b>Paywise</b><select id="acct" aria-label="Account"></select></header>
+<main id="view"></main>
+<nav id="nav"></nav>
+<script>
+const $=(s)=>document.querySelector(s);
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const write=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{alert('Could not save: browser storage is full or blocked.')}};
+const uid=(p)=>p+'_'+Math.random().toString(36).slice(2,9);
+const num=(v)=>Math.max(0,Math.round(Number(String(v).replace(/[^0-9.]/g,''))*100)/100||0);
+const esc=(v)=>String(v??'').replace(/[&<>"']/g,(c)=>'&#'+c.charCodeAt(0)+';');
+const usd=(n)=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n||0);
+const today=()=>new Date().toLocaleDateString('en-CA');
+const names=['Housing','Utilities','Transportation','Groceries','Restaurants','Healthcare','Debt payments','Shopping','Entertainment','Personal care','Savings','Miscellaneous'];
+const blank=()=>({profile:{fullName:'',city:'',state:'CA',filingStatus:'single',dependents:0},prefs:{},income:{incomeSource:'weekly_post_tax',weeklyTakeHomeIncome:0},scenarios:[],
+  categories:names.map((name,i)=>({id:'cat_'+(i+1),name,monthlyLimit:0})),transactions:[],recurring:[],savingsGoals:[],debts:[]});
+const lists=['recurring','categories','transactions','savingsGoals','debts'];
+const clean=(s)=>{const o={...blank(),...s};lists.forEach((k)=>o[k]=(Array.isArray(o[k])?o[k]:[]).filter((x)=>x&&typeof x==='object'));return o};
+let accounts=read('paywise_custom_accounts',[]);
+if(!accounts.length)accounts=[{id:'local_main',label:'My account'}];
+let id=localStorage.getItem('paywise_last_account');
+if(!accounts.some((a)=>a.id===id))id=accounts[0].id;
+let S=clean(read('paywise_state_'+id,{})),tab='Home',month=today().slice(0,7);
+const save=()=>{write('paywise_custom_accounts',accounts);write('paywise_state_'+id,S);render()};
+const card=(title,body)=>`<section class="card"><h2>${title}</h2>${body}</section>`;
+const field=(n,p,extra='')=>`<input name="${n}" placeholder="${p}" aria-label="${p}" ${extra} required>`;
+const del=(list,x)=>`<button data-del="${list}" data-id="${esc(x.id)}" aria-label="Delete">✕</button>`;
+const edit=(list,x,key)=>`<input data-list="${list}" data-id="${esc(x.id)}" data-key="${key}" value="${Number(x[key])||0}" inputmode="decimal" aria-label="${key}" size="8">`;
+const bar=(a,b)=>`<div class="bar"><i style="width:${b?Math.min(100,a/b*100):0}%;${a>b?'background:var(--bad)':''}"></i></div>`;
+const options=(sel)=>'<option value="">Uncategorized</option>'+S.categories.map((c)=>`<option value="${esc(c.id)}" ${c.id===sel?'selected':''}>${esc(c.name)}</option>`).join('');
+
+const colors=['#5d7a69','#6d8299','#b0895a','#8a819c','#9c7a6b','#4f6d7a','#a3b18a','#c2785c','#7b9e89','#d4a857','#6b6f9e','#b56576'];
+function pie(){
+  const parts=S.categories.map((c)=>({name:c.name,v:+c.monthlyLimit||0})).filter((x)=>x.v>0).map((x,i)=>({...x,color:colors[i%colors.length]}));
+  if(!parts.length)return '<p class="mute">Set limits under Budget to see the chart.</p>';
+  const allocated=parts.reduce((s,x)=>s+x.v,0),income=(+S.income.weeklyTakeHomeIncome||0)*52/12;
+  if(income-allocated>0.005)parts.push({name:'Unallocated',v:income-allocated,color:'#a8b0ab'});
+  const total=parts.reduce((s,x)=>s+x.v,0);let at=0;
+  const stops=parts.map((x)=>`${x.color} ${at/total*100}% ${(at+=x.v)/total*100}%`).join(',');
+  return `<div class="pie" role="img" aria-label="Budget split, listed below" style="background:conic-gradient(${stops})"></div>`
+    +parts.map((x)=>`<div class="row"><span><i class="dot" style="background:${x.color}"></i>${esc(x.name)}</span><span class="mute">${usd(x.v)} (${Math.round(x.v/total*100)}%)</span></div>`).join('')
+    +(income&&allocated>income?`<p class="bad">Limits are ${usd(allocated-income)} over take-home pay.</p>`:'');
+}
+const bills=()=>[...S.recurring].sort((a,b)=>String(a.nextDate).localeCompare(String(b.nextDate)));
+const when=(r)=>`<span class="mute ${r.nextDate<today()?'bad':''}">${r.nextDate<today()?'Overdue since':'Due'} ${esc(r.nextDate)}, ${esc(r.frequency)}</span>`;
+function advance(r){
+  const [y,m,d]=r.nextDate.split('-').map(Number);
+  let next;
+  if(r.frequency==='monthly'){r.day=r.day||d;next=new Date(y,m,Math.min(r.day,new Date(y,m+1,0).getDate()))}
+  else next=new Date(y,m-1,d+(r.frequency==='biweekly'?14:7));
+  r.nextDate=next.toLocaleDateString('en-CA');
+}
+
+function payoff(order){
+  const d=S.debts.map((x)=>({b:+x.balance||0,a:+x.apr||0,m:+x.minPayment||0})).sort(order);
+  const budget=d.reduce((s,x)=>s+x.m,0)+(+S.prefs.extraDebt||0);
+  let months=0,interest=0;
+  while(d.some((x)=>x.b>0.005)){
+    if(++months>600)return 'not paid off within 50 years';
+    let pool=budget;
+    for(const x of d){const i=x.b*x.a/1200;x.b+=i;interest+=i;const p=Math.min(x.b,x.m,pool);x.b-=p;pool-=p}
+    for(const x of d){const p=Math.min(x.b,pool);x.b-=p;pool-=p}
+  }
+  return `${months} months, ${usd(interest)} interest`;
+}
+
+const views={
+  Home(){
+    const tx=S.transactions.filter((t)=>String(t.date).startsWith(month));
+    const spent=tx.filter((t)=>t.type==='expense').reduce((s,t)=>s+ +t.amount,0);
+    const income=(+S.income.weeklyTakeHomeIncome||0)*52/12;
+    return card('Left to spend this month',`<div class="big ${income<spent?'bad':''}">${usd(income-spent)}</div><p class="mute">${usd(spent)} spent of ${usd(income)} take-home</p>${bar(spent,income)}${income?'':'<p>Add your weekly take-home pay in Settings to start.</p>'}`)
+      +card('Budget split',pie())
+      +card('Upcoming bills',bills().filter((r)=>r.type!=='income').slice(0,4).map((r)=>`<div class="row"><span>${esc(r.description)}<br>${when(r)}</span><b>${usd(r.amount)}</b></div>`).join('')||'<p class="mute">Add them under Bills.</p>')
+      +card('By category',S.categories.map((c)=>{const u=tx.filter((t)=>t.type==='expense'&&t.categoryId===c.id).reduce((s,t)=>s+ +t.amount,0);return u||+c.monthlyLimit?`<div class="row"><span>${esc(c.name)}</span><span class="mute">${usd(u)} of ${usd(c.monthlyLimit)}</span>${bar(u,+c.monthlyLimit)}</div>`:''}).join('')||'<p class="mute">Set limits under Budget.</p>');
+  },
+  Activity(){
+    const tx=S.transactions.filter((t)=>String(t.date).startsWith(month)).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+    return card('Add transaction',`<form data-add="transactions">${field('date','Date',`type="date" value="${today()}"`)}${field('description','Description')}${field('amount','Amount','inputmode="decimal"')}<select name="type" aria-label="Type"><option value="expense">Expense</option><option value="income">Income</option></select><select name="categoryId" aria-label="Category">${options()}</select><button class="go">Add</button></form>`)
+      +card('Transactions',`<input type="month" id="month" value="${month}" aria-label="Month">`+(tx.map((t)=>`<div class="row"><span>${esc(t.description)}<br><span class="mute">${esc(t.date)}</span></span><b>${t.type==='income'?'+':'−'}${usd(t.amount)}</b>${t.type==='income'?'':`<select data-list="transactions" data-id="${esc(t.id)}" data-key="categoryId" aria-label="Category">${options(t.categoryId)}</select>`}${del('transactions',t)}</div>`).join('')||'<p class="mute">Nothing this month yet.</p>'));
+  },
+  Bills(){
+    return card('Recurring bills and pay',(bills().map((r)=>`<div class="row"><span>${esc(r.description)}<br>${when(r)}</span><b>${r.type==='income'?'+':''}${usd(r.amount)}</b><span><button class="go" data-post="${esc(r.id)}">Record</button> <button data-skip="${esc(r.id)}">Skip</button> ${del('recurring',r)}</span></div>`).join('')||'<p class="mute">Nothing recurring yet.</p>')
+      +'<p class="mute">Record adds a transaction and moves to the next date. If your bank already imported it, use Skip so it isn’t counted twice.</p>')
+      +card('Add recurring item',`<form data-add="recurring">${field('description','Name')}${field('amount','Amount','inputmode="decimal"')}<select name="type" aria-label="Type"><option value="expense">Bill</option><option value="income">Paycheck</option></select><select name="categoryId" aria-label="Category">${options()}</select><select name="frequency" aria-label="How often"><option value="monthly">Monthly</option><option value="weekly">Weekly</option><option value="biweekly">Every 2 weeks</option></select>${field('nextDate','Next date',`type="date" value="${today()}"`)}<button class="go">Add</button></form>`);
+  },
+  Budget(){return card('Monthly limits',S.categories.map((c)=>`<div class="row"><span>${esc(c.name)}</span><span>${edit('categories',c,'monthlyLimit')} ${del('categories',c)}</span></div>`).join('')+`<form data-add="categories">${field('name','New category')}<button class="go">Add</button></form>`)},
+  Goals(){
+    return card('Savings goals',S.savingsGoals.map((g)=>`<div class="row"><span>${esc(g.name)}<br><span class="mute">Saved, of ${usd(g.targetAmount)}</span></span><span>${edit('savingsGoals',g,'currentAmount')} ${del('savingsGoals',g)}</span>${bar(Math.min(+g.currentAmount,+g.targetAmount),+g.targetAmount)}</div>`).join('')+`<form data-add="savingsGoals">${field('name','Goal name')}${field('targetAmount','Target','inputmode="decimal"')}<button class="go">Add goal</button></form>`)
+      +card('Debts',S.debts.map((d)=>`<div class="row"><span>${esc(d.name)}<br><span class="mute">${+d.apr||0}% APR, minimum ${usd(d.minPayment)}</span></span><span>${edit('debts',d,'balance')} ${del('debts',d)}</span></div>`).join('')+`<form data-add="debts">${field('name','Debt name')}${field('balance','Balance','inputmode="decimal"')}${field('apr','APR %','inputmode="decimal"')}${field('minPayment','Minimum payment','inputmode="decimal"')}<button class="go">Add debt</button></form>`
+      +(S.debts.length?`<p>Extra per month <input data-pref="extraDebt" value="${+S.prefs.extraDebt||0}" inputmode="decimal" size="6"></p><p>Highest APR first: ${payoff((a,b)=>b.a-a.a)}<br>Smallest balance first: ${payoff((a,b)=>a.b-b.b)}</p>`:''));
+  },
+  Settings(){return card('Income',`<p>Weekly take-home pay <input id="pay" value="${+S.income.weeklyTakeHomeIncome||0}" inputmode="decimal" size="10"></p>`)
+    +card('Your data','<p class="mute">Exports are not encrypted. Keep them private.</p><button class="go" id="export">Export all accounts</button> <label>Import <input type="file" id="import" accept=".json"></label><p><button id="new">New account</button></p>')},
+};
+function render(){
+  $('#acct').innerHTML=accounts.map((a)=>`<option value="${esc(a.id)}" ${a.id===id?'selected':''}>${esc(a.label)}</option>`).join('');
+  $('#nav').innerHTML=Object.keys(views).map((t)=>`<button data-tab="${t}" ${t===tab?'aria-current="page"':''}>${t}</button>`).join('');
+  $('#view').innerHTML=views[tab]();
+}
+const open_=(next)=>{id=next;localStorage.setItem('paywise_last_account',id);S=clean(read('paywise_state_'+id,{}));render();dispatchEvent(new Event('paywise-bank-ready'))};
+
+async function importFile(file){
+  try{
+    const d=JSON.parse(await file.text());
+    const items=d.schema==='paywise_accounts_v1'?d.accounts:d.state?[{label:d.account,state:d.state}]:[{label:d.profile?.fullName,state:d}];
+    if(!items.length||items.some((i)=>!i.state?.profile||!i.state?.income))throw 0;
+    const added=items.map((i)=>{const a={id:uid('local'),label:(i.label||'Account')+' (imported)'};write('paywise_state_'+a.id,clean(i.state));return a});
+    accounts.push(...added);write('paywise_custom_accounts',accounts);open_(added[0].id);
+  }catch{alert('That file is not a Paywise export.')}
+}
+document.addEventListener('click',(e)=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.tab){tab=b.dataset.tab;render()}
+  else if(b.dataset.post||b.dataset.skip){
+    const r=S.recurring.find((x)=>String(x.id)===(b.dataset.post||b.dataset.skip));
+    if(b.dataset.post)S.transactions.push({id:uid('tx'),date:today(),description:r.description,amount:+r.amount,type:r.type,categoryId:r.type==='income'?null:r.categoryId,isRecurring:true});
+    advance(r);save();
+  }
+  else if(b.dataset.del&&confirm('Delete this item?')){S[b.dataset.del]=S[b.dataset.del].filter((x)=>String(x.id)!==b.dataset.id);save()}
+  else if(b.id==='new'){const label=prompt('Account name');if(label){const a={id:uid('local'),label};accounts.push(a);write('paywise_custom_accounts',accounts);write('paywise_state_'+a.id,blank());open_(a.id)}}
+  else if(b.id==='export'){
+    const data={schema:'paywise_accounts_v1',accounts:accounts.map((a)=>({label:a.label,state:a.id===id?S:read('paywise_state_'+a.id,blank())}))};
+    const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));link.download='paywise-accounts-'+today()+'.json';link.click();
+  }
+});
+document.addEventListener('submit',(e)=>{
+  e.preventDefault();const list=e.target.dataset.add,o=Object.fromEntries(new FormData(e.target));
+  ['amount','targetAmount','balance','apr','minPayment'].forEach((k)=>{if(k in o)o[k]=num(o[k])});
+  if(list==='transactions'){month=o.date.slice(0,7);if(o.type==='income')o.categoryId=null}
+  if(list==='categories')o.monthlyLimit=0;
+  if(list==='savingsGoals')o.currentAmount=0;
+  if(list==='recurring'){o.active=true;if(o.type==='income')o.categoryId=null}
+  S[list].push({...o,id:uid(list)});save();
+});
+document.addEventListener('change',(e)=>{
+  const t=e.target,d=t.dataset;
+  if(t.id==='acct')open_(t.value);
+  else if(t.id==='month'){month=t.value||month;render()}
+  else if(t.id==='import'&&t.files[0])importFile(t.files[0]);
+  else if(t.id==='pay'){Object.assign(S.income,{incomeSource:'weekly_post_tax',weeklyTakeHomeIncome:num(t.value)});save()}
+  else if(d.pref){S.prefs[d.pref]=num(t.value);save()}
+  else if(d.list){const x=S[d.list].find((i)=>String(i.id)===d.id);x[d.key]=d.key==='categoryId'?t.value:num(t.value);save()}
+});
+// Bank transactions arrive from bank.js when hosted on your server
+addEventListener('paywise-bank',(e)=>{
+  const map={RENT_AND_UTILITIES:'Utilities',TRANSPORTATION:'Transportation',FOOD_AND_DRINK:'Restaurants',MEDICAL:'Healthcare',GENERAL_MERCHANDISE:'Shopping',ENTERTAINMENT:'Entertainment',PERSONAL_CARE:'Personal care',LOAN_PAYMENTS:'Debt payments'};
+  const old=Object.fromEntries(S.transactions.map((t)=>[t.id,t]));
+  const bank=e.detail.filter((b)=>!/^TRANSFER_/.test(b.category)&&b.detail!=='LOAN_PAYMENTS_CREDIT_CARD_PAYMENT').map((b)=>{
+    const key='bank_'+b.id,name=b.detail==='FOOD_AND_DRINK_GROCERIES'?'Groceries':map[b.category]||'Miscellaneous';
+    return {id:key,date:b.date,description:b.name,amount:Math.abs(b.amount),type:b.amount<0?'income':'expense',categoryId:old[key]?old[key].categoryId:S.categories.find((c)=>c.name===name)?.id||''};
+  });
+  const next=[...bank,...S.transactions.filter((t)=>!String(t.id).startsWith('bank_'))];
+  const key=(l)=>JSON.stringify(l.map((t)=>[t.id,t.date,t.description,t.amount]).sort());
+  if(key(next)!==key(S.transactions)){S.transactions=next;write('paywise_state_'+id,S);if(!document.activeElement.matches('input,select'))render()}
+});
+render();
+</script>
+<script src="bank.js"></script>
+</body>
+</html>
